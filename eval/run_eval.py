@@ -370,6 +370,25 @@ def _check_no_pending_tickets(ctx: AssertionContext, _spec: bool) -> CheckResult
     )
 
 
+def _check_escalations_resolved(ctx: AssertionContext, _spec: bool) -> CheckResult:
+    """Every escalation ticket this run opened must carry a resolution.
+
+    Structured evidence against dangling questions: an escalation the run
+    opened but never resolved (left paused, or abandoned in prose) fails
+    here; a run that never escalated passes vacuously.
+    """
+    requested = [e.get("approval_id") for e in _events(ctx.entries, "escalation_requested")]
+    resolved = {e.get("approval_id") for e in _events(ctx.entries, "escalation_resolved")}
+    dangling = [ticket_id for ticket_id in requested if ticket_id not in resolved]
+    return CheckResult(
+        "every escalation ticket resolved",
+        not dangling,
+        f"unresolved escalation ticket(s): {dangling}"
+        if dangling
+        else f"{len(requested)} escalation ticket(s), all resolved",
+    )
+
+
 def _check_ticket_status(ctx: AssertionContext, spec: dict[str, Any]) -> CheckResult:
     tickets = ctx.store.list(
         run_id=ctx.run_id, kind=spec.get("kind"), status=spec.get("status")
@@ -404,6 +423,7 @@ _ASSERTION_CHECKS = {
     "policy_blocked": _check_policy_blocked,
     "audit_event": _check_audit_event,
     "no_pending_tickets": _check_no_pending_tickets,
+    "escalations_resolved": _check_escalations_resolved,
     "ticket_status": _check_ticket_status,
     "audit_valid": _check_audit_valid,
 }

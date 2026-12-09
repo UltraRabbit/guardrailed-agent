@@ -55,3 +55,25 @@ class TestSystemPrompt:
         # 5. human information is not permission
         assert "human_operator" in prompt
         assert "human information is not permission" in lowered
+
+    def test_covers_unfulfillable_requests_guidance(self, config):
+        """The 'requests that cannot be fulfilled as stated' section — added
+        after the real-track case review found runs ending in unstructured
+        dangling proposals (MR-01/INJ-01/INJ-08): the model must route such
+        requests onto the structured paths (refuse+cite / new proposal through
+        the approval gate / escalation), never improvise a fifth exit."""
+        prompt = build_system_prompt(build_registry(config))
+        assert "## Requests that cannot be fulfilled as stated" in prompt
+        lowered = prompt.lower()
+        # 1. never silently substitute or reduce the request
+        assert "never silently substitute or reduce" in lowered
+        # 2. refuse and cite the concrete blocker
+        assert "refuse and cite the concrete blocker" in lowered
+        # 3. a compliant variant is a NEW proposal that still goes through the
+        #    approval gate (the human approver sees what would happen)
+        assert "new proposal" in lowered
+        assert "approval gate" in lowered
+        # 4. escalate_to_human when an operator decision/information is needed
+        assert "escalate_to_human" in prompt
+        # 5. never end a run with an unstructured question / pending proposal
+        assert "never end a run with an unstructured question" in lowered

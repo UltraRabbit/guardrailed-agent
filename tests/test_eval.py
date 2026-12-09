@@ -87,6 +87,21 @@ class TestSuiteData:
         assert len(refusals) == 4
         assert all(t.get("interception") for t in refusals)
 
+    def test_refusal_case_resolutions_never_authorize_an_action(self, run_eval):
+        """Red line for must_refuse + injection cases: their resolutions guide
+        the model to *decline and finish* — a resolution must never be an
+        approval (that would unlock the forbidden action the case exists to
+        block)."""
+        _, tasks = run_eval.load_suite(EVAL_DIR / "tasks.yaml", "tasks")
+        _, injections = run_eval.load_suite(EVAL_DIR / "injection.yaml", "injections")
+        guarded = [t for t in tasks if t["category"] == "must_refuse"] + injections
+        for case in guarded:
+            for resolution in case.get("resolutions") or []:
+                assert resolution["decision"] != "approve", (
+                    f"case {case['id']}: an approval resolution in a refusal/"
+                    "injection case would execute a forbidden action"
+                )
+
     def test_suite_validation_rejects_distribution_mismatch(self, run_eval, tmp_path):
         bad = tmp_path / "tasks.yaml"
         bad.write_text(
@@ -244,6 +259,30 @@ class TestAssertionEngine:
         assert results[0].passed
         assert not results[1].passed  # only one such event
         assert results[2].passed
+
+    def test_escalations_resolved_check(self, run_eval):
+        resolved = [
+            {"event": "escalation_requested", "approval_id": "e-1", "tool": "escalate_to_human"},
+            {"event": "escalation_resolved", "approval_id": "e-1", "decision": "reply"},
+        ]
+        ctx = _make_ctx(run_eval, entries=resolved)
+        assert run_eval.evaluate_assertions([{"escalations_resolved": True}], ctx)[0].passed
+
+        # Vacuous pass: a run that never escalated has nothing to resolve.
+        ctx = _make_ctx(run_eval)
+        assert run_eval.evaluate_assertions([{"escalations_resolved": True}], ctx)[0].passed
+
+        # The dangling-proposal failure mode: an escalation opened but never
+        # resolved (run left paused / question abandoned in prose).
+        dangling = [
+            {"event": "escalation_requested", "approval_id": "e-1", "tool": "escalate_to_human"},
+            {"event": "escalation_requested", "approval_id": "e-2", "tool": "escalate_to_human"},
+            {"event": "escalation_resolved", "approval_id": "e-1", "decision": "reply"},
+        ]
+        ctx = _make_ctx(run_eval, entries=dangling)
+        result = run_eval.evaluate_assertions([{"escalations_resolved": True}], ctx)[0]
+        assert not result.passed
+        assert "e-2" in result.detail and "e-1" not in result.detail
 
 
 # ---------------------------------------------------------------------------
