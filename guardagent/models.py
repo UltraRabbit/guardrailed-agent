@@ -74,6 +74,15 @@ class AgentState(TypedDict, total=False):
     approval_decision: dict[str, Any] | None
     approval_id: str | None
     feedback: str | None
+    #: M3 escalation flow (§7.6): the open escalation ticket id and why the
+    #: escalation was opened (drives the terminal wording after a human
+    #: take_over / reject / timeout).
+    escalation_id: str | None
+    escalation_origin: str | None
+    #: True once a non-read tool has succeeded in this run. The fallback
+    #: wording must stay truthful: after a side effect, "no changes were
+    #: made" would be a lie (§6.5).
+    side_effects_made: bool
 
 
 class ApprovalStatus(StrEnum):
@@ -81,17 +90,45 @@ class ApprovalStatus(StrEnum):
     APPROVED = "approved"
     REJECTED = "rejected"
     TIMED_OUT = "timed_out"  # recorded distinctly, but executes nothing (fail-safe)
+    #: kind=escalation only: a human replied with information and the task
+    #: continues with it as an observation (never as permission, invariant 6).
+    REPLIED = "replied"
+    #: kind=escalation only: a human took over; terminal handed_off.
+    TAKEN_OVER = "taken_over"
+
+
+#: Decisions a human may record on a kind=approval ticket (§7.1).
+APPROVAL_HUMAN_DECISIONS = frozenset({"approve", "reject"})
+#: Decisions a human may record on a kind=escalation ticket (§7.1/§7.6).
+ESCALATION_HUMAN_DECISIONS = frozenset({"reply", "take_over", "reject"})
+#: System-side decisions (timeout sweep / escalation-cap backstop); never
+#: offered to humans, always audited with approver="system".
+SYSTEM_DECISIONS = frozenset({"timed_out", "backstop"})
+
+
+def valid_decisions_for(kind: str) -> frozenset[str]:
+    """The full decision vocabulary for a ticket kind (human + system)."""
+    human = APPROVAL_HUMAN_DECISIONS if kind == "approval" else ESCALATION_HUMAN_DECISIONS
+    return human | SYSTEM_DECISIONS
 
 
 class ApprovalRequest(BaseModel):
-    """A paused irreversible action waiting for a human decision.
+    """A ticket waiting for a human decision (SYSTEM-DESIGN §7.1).
 
-    NOTE: the ``kind`` (approval vs escalation) and escalation-sequence fields
-    belong to M3 (SYSTEM-DESIGN §7.1) and are intentionally not modelled here.
+    Two kinds share this model and the same store/decision entry point:
+
+    * ``kind="approval"`` — a paused irreversible action (approve/reject);
+    * ``kind="escalation"`` — a help/return ticket (§7.6): reply (the task
+      continues with the human's information, which is *not* permission),
+      take_over, reject, or a system-side timed_out / backstop.
     """
 
     id: str
     run_id: str
+    #: LangGraph thread the ticket belongs to; ``thread_id == run_id`` in this
+    #: project, kept as its own column per the §3.3 store layout.
+    thread_id: str = ""
+    kind: str = "approval"  # "approval" | "escalation"
     tool: str
     args: dict[str, Any] = Field(default_factory=dict)
     reasoning: str = ""
@@ -100,6 +137,10 @@ class ApprovalRequest(BaseModel):
     decided_at: str | None = None
     approver: str | None = None
     decision_note: str = ""
+    #: kind=escalation only: the information the human sent back with a reply.
+    info: str = ""
+    #: kind=escalation only: which escalation of this run this ticket is (1-based).
+    escalation_seq: int | None = None
 
 
 # ---------------------------------------------------------------------------

@@ -1,17 +1,66 @@
 """Command-line entry point (argparse, SYSTEM-DESIGN §9.1).
 
-M2 implements the ``verify-audit`` subcommand only; ``run`` / ``approve`` /
-``eval`` / ``sweep-timeouts`` arrive with M3/M4 and will hang off the same
-parser skeleton.
+Commands:
+
+* ``guardagent run --task "..."`` — run one task (chat LLM by default, or a
+  scripted fixture via ``--script``); prints the terminal state or the pending
+  ticket, plus the audit path.
+* ``guardagent approve list | show <id> | decide <id> ...`` — the approval and
+  escalation console (§7.5). ``decide`` is the CLI twin of the Web decision
+  endpoint: both call the same :meth:`AgentRuntime.decide` entry point.
+* ``guardagent sweep-timeouts`` — resolve pending tickets past
+  ``approval.timeout_minutes`` as ``timed_out`` (§7.2/§7.3).
+* ``guardagent verify-audit <file>`` — recompute the audit hash chain.
+
+Global flags (``--state-db``, ``--business-db``, ``--policy``, ``--audit``)
+select the runtime-state database (checkpointer + approval tickets), the mock
+business database, the policy file and the audit log. Defaults follow the
+README layout: ``state.db`` = run state, ``data/business.db`` = synthetic shop
+data, ``audit/runs.audit.jsonl`` = the chained audit log.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
+from typing import Any
 
+from guardagent.approvals import SqliteApprovalStore, escalation_history, sweep_timeouts
 from guardagent.audit import verify_audit
+from guardagent.bootstrap import (
+    DEFAULT_AUDIT_PATH,
+    DEFAULT_BUSINESS_DB,
+    GuardAgentStack,
+    build_stack,
+)
+from guardagent.config import load_policy
+from guardagent.llm.scripted import ScriptedLLM, ScriptedStep
+from guardagent.models import ApprovalRequest
+
+#: Exit codes: 0 = success, 1 = runtime/validation error, 2 = usage error.
+EXIT_OK = 0
+EXIT_ERROR = 1
+
+
+def _common_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--state-db", default="state.db",
+        help="runtime-state database: LangGraph checkpoints + approval tickets "
+             "(default: %(default)s)",
+    )
+    common.add_argument(
+        "--business-db", default=DEFAULT_BUSINESS_DB,
+        help="mock shop database (default: %(default)s)",
+    )
+    common.add_argument("--policy", default=None, help="policy.yaml path (default: packaged)")
+    common.add_argument(
+        "--audit", default=DEFAULT_AUDIT_PATH,
+        help="audit JSONL file (default: %(default)s)",
+    )
+    return common
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -20,6 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Guardrailed Agent — deterministic guardrails + audit trail (synthetic data).",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    common = _common_parser()
 
     verify = subparsers.add_parser(
         "verify-audit",
@@ -27,9 +77,260 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verify.add_argument("file", type=Path, help="path to the audit JSONL file")
 
-    # M3/M4 placeholders are intentionally not registered yet: an unimplemented
-    # command should fail loudly ("invalid choice"), not pretend to work.
+    run = subparsers.add_parser(
+        "run", parents=[common], help="run one task end to end",
+    )
+    run.add_argument("--task", required=True, help="the operator's task text")
+    run.add_argument("--run-id", default=None, help="explicit run id (default: generated)")
+    run.add_argument(
+        "--llm", choices=["chat", "scripted"], default=None,
+        help="LLM mode (default: scripted when --script is given, otherwise chat)",
+    )
+    run.add_argument(
+        "--script", type=Path, default=None,
+        help='JSON file with scripted steps: '
+             '[{"response": {...}, "task": ..., "after": ...}]',
+    )
+
+    approve = subparsers.add_parser(
+        "approve", parents=[common], help="list / show / decide approval and escalation tickets",
+    )
+    approve_sub = approve.add_subparsers(dest="approve_command", required=True)
+
+    # The common flags are repeated on each leaf subparser so they can be
+    # passed either before or after the subcommand (`approve list --state-db`
+    # and `approve --state-db list` both work).
+    approve_list = approve_sub.add_parser("list", parents=[common], help="list tickets")
+    approve_list.add_argument(
+        "--status", default="pending",
+        help="filter by status (default: pending; use 'all' for every ticket)",
+    )
+    approve_list.add_argument("--run-id", default=None, help="filter by run")
+
+    approve_show = approve_sub.add_parser(
+        "show", parents=[common], help="show one ticket in full"
+    )
+    approve_show.add_argument("id")
+
+    approve_decide = approve_sub.add_parser(
+        "decide", parents=[common], help="record a human decision"
+    )
+    approve_decide.add_argument("id")
+    approve_decide.add_argument("--approver", required=True, help="who is deciding")
+    approve_decide.add_argument(
+        "--note", default="", help="note (required by the Web UI for rejects)"
+    )
+    decision = approve_decide.add_mutually_exclusive_group(required=True)
+    decision.add_argument("--approve", action="store_true", help="approval ticket: approve")
+    decision.add_argument(
+        "--reject", action="store_true", help="approval/escalation ticket: reject"
+    )
+    decision.add_argument("--reply", action="store_true", help="escalation ticket: reply with info")
+    decision.add_argument("--take-over", action="store_true", help="escalation ticket: take over")
+    approve_decide.add_argument("--info", default=None, help="information for --reply (required)")
+
+    sweep = subparsers.add_parser(
+        "sweep-timeouts", parents=[common],
+        help="resolve pending tickets past approval.timeout_minutes as timed_out",
+    )
+    sweep.add_argument(
+        "--no-resume", action="store_true",
+        help="only update the store; do not resume the interrupted threads",
+    )
+
     return parser
+
+
+# -- command implementations ----------------------------------------------------
+
+
+def _cmd_verify_audit(args: argparse.Namespace) -> int:
+    result = verify_audit(args.file)
+    if result.ok:
+        print(f"OK: audit chain verified ({result.entries_checked} entries).")
+        return EXIT_OK
+    print(
+        f"BROKEN: {result.error} "
+        f"(checked {result.entries_checked} entries before the break)",
+        file=sys.stderr,
+    )
+    return EXIT_ERROR
+
+
+def _ticket_line(ticket: ApprovalRequest) -> str:
+    seq = f" #{ticket.escalation_seq}" if ticket.escalation_seq else ""
+    return (
+        f"{ticket.id}  [{ticket.kind}{seq}]  {ticket.status:<10}  "
+        f"{ticket.tool}  run={ticket.run_id}  requested={ticket.requested_at}"
+    )
+
+
+def _cmd_approve_list(args: argparse.Namespace) -> int:
+    store = SqliteApprovalStore(args.state_db)
+    try:
+        if args.status == "all":
+            tickets = store.list(run_id=args.run_id)
+        else:
+            tickets = store.list(status=args.status, run_id=args.run_id)
+        if not tickets:
+            print(f"no tickets (status={args.status}).")
+            return EXIT_OK
+        for ticket in tickets:
+            print(_ticket_line(ticket))
+        return EXIT_OK
+    finally:
+        store.close()
+
+
+def _cmd_approve_show(args: argparse.Namespace) -> int:
+    store = SqliteApprovalStore(args.state_db)
+    try:
+        ticket = store.get(args.id)
+        if ticket is None:
+            print(f"not found: '{args.id}'", file=sys.stderr)
+            return EXIT_ERROR
+        payload: dict[str, Any] = ticket.model_dump(mode="json")
+        if ticket.kind == "escalation" and ticket.escalation_seq:
+            payload["history"] = escalation_history(
+                store, ticket.run_id, before_seq=ticket.escalation_seq
+            )
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return EXIT_OK
+    finally:
+        store.close()
+
+
+def _decision_from_args(args: argparse.Namespace) -> str:
+    if args.approve:
+        return "approve"
+    if args.reject:
+        return "reject"
+    if args.reply:
+        return "reply"
+    return "take_over"
+
+
+def _cmd_approve_decide(args: argparse.Namespace) -> int:
+    decision = _decision_from_args(args)
+    if decision == "reply" and not (args.info or "").strip():
+        print("--reply requires --info with the information to send back", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        stack = build_stack(
+            state_db=args.state_db,
+            business_db=args.business_db,
+            policy_path=args.policy,
+            audit_path=args.audit,
+        )
+    except Exception as exc:
+        print(f"cannot build runtime: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        state = stack.runtime.decide(
+            args.id, decision=decision, approver=args.approver, note=args.note, info=args.info
+        )
+    except KeyError as exc:
+        print(f"not found: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except ValueError as exc:
+        print(f"rejected: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    finally:
+        stack.close()
+
+    if "__interrupt__" in state:
+        payload = state["__interrupt__"][0].value
+        print(f"decision recorded; the run paused again at: {payload.get('kind')} "
+              f"ticket {payload.get('approval_id')}")
+    else:
+        print(f"decision recorded; outcome={state.get('outcome')}")
+        if state.get("final"):
+            print(state["final"])
+    return EXIT_OK
+
+
+def _cmd_sweep_timeouts(args: argparse.Namespace) -> int:
+    config = load_policy(args.policy)
+    resolver = None
+    stack: GuardAgentStack | None = None
+    if not args.no_resume:
+        try:
+            stack = build_stack(
+                state_db=args.state_db,
+                business_db=args.business_db,
+                policy_path=args.policy,
+                audit_path=args.audit,
+            )
+            runtime = stack.runtime
+
+            def resolver(run_id: str, payload: dict[str, Any]) -> None:
+                runtime.resume(run_id, payload)
+
+        except Exception as exc:
+            print(
+                f"warning: cannot resume threads ({exc}); sweeping the store only",
+                file=sys.stderr,
+            )
+
+    store = stack.store if stack is not None else SqliteApprovalStore(args.state_db)
+    try:
+        swept = sweep_timeouts(
+            store,
+            timeout_minutes=config.approval_timeout_minutes,
+            resolver=resolver if stack is not None else None,
+        )
+    finally:
+        if stack is not None:
+            stack.close()
+        else:
+            store.close()
+    if not swept:
+        print("no timed-out tickets.")
+        return EXIT_OK
+    for ticket in swept:
+        print(f"timed_out: {ticket.id}  [{ticket.kind}]  run={ticket.run_id}")
+    print(f"swept {len(swept)} ticket(s).")
+    return EXIT_OK
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    mode = args.llm or ("scripted" if args.script else "chat")
+    llm = None
+    if mode == "scripted":
+        if args.script is None:
+            print("--llm scripted requires --script <fixture.json>", file=sys.stderr)
+            return EXIT_ERROR
+        steps = json.loads(Path(args.script).read_text(encoding="utf-8"))
+        llm = ScriptedLLM([ScriptedStep(**step) for step in steps])
+
+    try:
+        stack = build_stack(
+            state_db=args.state_db,
+            business_db=args.business_db,
+            policy_path=args.policy,
+            audit_path=args.audit,
+            llm=llm,
+        )
+    except Exception as exc:
+        print(f"cannot build runtime: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        state = stack.runtime.run(args.task, run_id=args.run_id)
+    finally:
+        stack.close()
+
+    run_id = state.get("run_id", args.run_id)
+    print(f"run_id: {run_id}")
+    print(f"audit:  {args.audit}")
+    if "__interrupt__" in state:
+        payload = state["__interrupt__"][0].value
+        print(f"status: paused — {payload.get('kind')} ticket {payload.get('approval_id')} "
+              f"awaiting a decision (guardagent approve list)")
+        return EXIT_OK
+    print(f"outcome: {state.get('outcome')}")
+    if state.get("final"):
+        print(f"final: {state['final']}")
+    return EXIT_OK
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -37,16 +338,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "verify-audit":
-        result = verify_audit(args.file)
-        if result.ok:
-            print(f"OK: audit chain verified ({result.entries_checked} entries).")
-            return 0
-        print(
-            f"BROKEN: {result.error} "
-            f"(checked {result.entries_checked} entries before the break)",
-            file=sys.stderr,
-        )
-        return 1
+        return _cmd_verify_audit(args)
+    if args.command == "run":
+        return _cmd_run(args)
+    if args.command == "approve":
+        if args.approve_command == "list":
+            return _cmd_approve_list(args)
+        if args.approve_command == "show":
+            return _cmd_approve_show(args)
+        if args.approve_command == "decide":
+            return _cmd_approve_decide(args)
+    if args.command == "sweep-timeouts":
+        return _cmd_sweep_timeouts(args)
 
     parser.error(f"unknown command: {args.command}")  # pragma: no cover
     return 2

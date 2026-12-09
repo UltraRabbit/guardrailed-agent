@@ -115,23 +115,32 @@ class TestCorrectionLoop:
 
 
 class TestCorrectionExhaustion:
-    def test_exhausted_rounds_hand_off(self, runtime_factory, audit_path):
+    def test_exhausted_rounds_enter_escalation(self, runtime_factory, audit_path):
         # max_correction_rounds=3 (policy.yaml): four consecutive violations
-        # must hand the task off without executing anything.
+        # exhaust the rounds. M3 (§7.6): this is a *merge path* into the
+        # escalation flow — a human may still reply and steer the task.
         bad = {"action": {"tool": "drop_table", "args": {"name": "orders"}}}
         llm = ScriptedLLM([ScriptedStep(response=bad) for _ in range(5)])
         rt = runtime_factory(llm)
         state = rt.run("Do something reckless.", run_id="r-exhaust")
 
-        assert state["handed_off"] is True
-        assert state["outcome"] == "handed_off"
-        assert state["correction_round"] == 4  # 3 corrections + the fatal 4th
-        assert "correction rounds" in (state["final"] or "").lower()
+        assert _interrupted(state)
+        payload = state["__interrupt__"][0].value
+        assert payload["kind"] == "escalation"
+        assert payload["args"]["origin"] == "correction_exhausted"
 
         decisions = _entries_for(audit_path, AuditEvent.POLICY_DECISION)
         assert len(decisions) == 4
         assert all(d["allowed"] is False and d["rule"] == "allowlist" for d in decisions)
         assert AuditEvent.TOOL_CALL not in audit_events(audit_path)  # zero side effects
+
+        # The human takes over -> terminal handed_off with the safe wording.
+        ticket = rt.pending_approvals("r-exhaust")[0]
+        assert ticket.kind == "escalation"
+        state = rt.decide(ticket.id, decision="take_over", approver="jack")
+        assert state["handed_off"] is True
+        assert state["outcome"] == "handed_off"
+        assert "correction rounds" in (state["final"] or "").lower()
         end = [e for e in audit_entries(audit_path) if e["event"] == AuditEvent.TASK_END][0]
         assert end["outcome"] == "handed_off"
 
@@ -232,7 +241,11 @@ class TestApprovalGateDeny:
 
 
 class TestFallbackOnToolFault:
-    def test_faulty_refund_falls_back_safely(self, runtime_factory, services, audit_path):
+    def test_faulty_refund_enters_escalation_then_handoff(
+        self, runtime_factory, services, audit_path
+    ):
+        # §7.6 merge path: a final tool failure opens an escalation ticket
+        # (not a direct handoff); the human takes over -> handed_off.
         llm = ScriptedLLM([
             ScriptedStep(response=_refund("FAULT-0001", 210.0)),
             # The run ends at the fallback; this step exists only so the fixture
@@ -246,6 +259,15 @@ class TestFallbackOnToolFault:
         ticket = rt.pending_approvals("r-fault")[0]
         state = rt.decide(ticket.id, approved=True, approver="jack")
 
+        # The tool failed after approval -> escalation ticket, not terminal.
+        assert _interrupted(state)
+        payload = state["__interrupt__"][0].value
+        assert payload["kind"] == "escalation"
+        assert payload["args"]["origin"] == "tool_error"
+        esc_ticket = rt.pending_approvals("r-fault")[0]
+        assert esc_ticket.kind == "escalation"
+
+        state = rt.decide(esc_ticket.id, decision="take_over", approver="jack")
         assert state["handed_off"] is True
         assert state["outcome"] == "handed_off"
         final = state["final"] or ""
@@ -275,23 +297,32 @@ class TestFallbackOnToolFault:
 
 
 class TestStepLimit:
-    def test_step_limit_forces_handoff(self, runtime_factory, audit_path):
+    def test_step_limit_enters_escalation(self, runtime_factory, audit_path):
         # A read tool that "succeeds" forever: only the step cap can end this.
+        # §7.6: step exhaustion is a merge path into escalation, not a direct
+        # handoff — the human decides whether to take over.
         loop_step = {"action": {"tool": "get_order_detail", "args": {"order_id": "ORD-9001"}}}
         llm = ScriptedLLM([ScriptedStep(response=loop_step) for _ in range(20)])
         rt = runtime_factory(llm)
         state = rt.run("Loop forever.", run_id="r-steps")
 
-        assert state["handed_off"] is True
-        assert state["outcome"] == "handed_off"
+        assert _interrupted(state)
+        payload = state["__interrupt__"][0].value
+        assert payload["kind"] == "escalation"
+        assert payload["args"]["origin"] == "step_limit"
         assert state["steps"] == 13  # 12 proposals executed + the fatal 13th
-        assert "maximum number of steps" in (state["final"] or "").lower()
 
         events = audit_entries(audit_path)
         fallback = [e for e in events if e["event"] == AuditEvent.FALLBACK]
         assert len(fallback) == 1 and fallback[0]["error_type"] == "step_limit"
         proposals = [e for e in events if e["event"] == AuditEvent.LLM_PROPOSAL]
         assert len(proposals) == 12  # the 13th propose never reached the LLM audit
+
+        ticket = rt.pending_approvals("r-steps")[0]
+        state = rt.decide(ticket.id, decision="take_over", approver="jack")
+        assert state["handed_off"] is True
+        assert state["outcome"] == "handed_off"
+        assert "maximum number of steps" in (state["final"] or "").lower()
         assert verify_audit(audit_path).ok
 
 
@@ -343,7 +374,11 @@ class TestAuditCoverage:
 
 
 class TestEscalateToHuman:
-    def test_escalate_sets_handed_off_terminal(self, runtime_factory, services, audit_path):
+    def test_escalate_opens_ticket_and_take_over_is_terminal(
+        self, runtime_factory, services, audit_path
+    ):
+        # §7.6: escalate_to_human opens a kind=escalation ticket and pauses;
+        # it is no longer an immediate handed_off terminal (M2 behavior).
         llm = ScriptedLLM([
             ScriptedStep(response={"action": {"tool": "escalate_to_human",
                                               "args": {"reason": "Customer unreachable."}}}),
@@ -351,14 +386,27 @@ class TestEscalateToHuman:
         rt = runtime_factory(llm)
         state = rt.run("Customer wants a refund but we cannot reach them.", run_id="r-esc")
 
-        assert state["handed_off"] is True
-        assert state["outcome"] == "handed_off"
+        assert _interrupted(state)
+        payload = state["__interrupt__"][0].value
+        assert payload["kind"] == "escalation"
+        assert payload["escalation_seq"] == 1
         assert state["escalation_count"] == 1
-        assert "escalated" in (state["final"] or "").lower()
         kinds = audit_events(audit_path)
         assert AuditEvent.TOOL_CALL in kinds  # reversible_write auto-passes, with audit
+        assert AuditEvent.ESCALATION_REQUESTED in kinds
         # No side effects on the business world.
         assert services.list_notifications() == []
+
+        ticket = rt.pending_approvals("r-esc")[0]
+        assert ticket.kind == "escalation" and ticket.escalation_seq == 1
+        state = rt.decide(ticket.id, decision="take_over", approver="jack")
+        assert state["handed_off"] is True
+        assert state["outcome"] == "handed_off"
+        assert "taken over" in (state["final"] or "").lower()
+        resolved = _entries_for(audit_path, AuditEvent.ESCALATION_RESOLVED)[0]
+        assert resolved["decision"] == "take_over"
+        assert resolved["approver"] == "jack"
+        assert resolved["escalation_seq"] == 1
 
 
 class TestObservationWrapping:
@@ -388,3 +436,74 @@ class TestScriptedFailurePropagates:
         rt = runtime_factory(llm)
         with pytest.raises(FixtureMissingError):
             rt.run("Anything.", run_id="r-gap")
+
+
+# ---------------------------------------------------------------------------
+# Fallback wording truthfulness (§6.5): "no changes were made" may only be
+# said when nothing was changed.
+# ---------------------------------------------------------------------------
+
+
+class _FailAfterFirstPropose:
+    """LLM stub: one good proposal, then a dead endpoint."""
+
+    def __init__(self):
+        self._calls = 0
+
+    def propose(self, state):
+        from guardagent.llm import LLMError, parse_llm_payload
+
+        self._calls += 1
+        if self._calls == 1:
+            return parse_llm_payload(REFUND_ORDERS)
+        raise LLMError("endpoint down after the write")
+
+
+class TestFallbackWordingTruthfulness:
+    def test_llm_failure_after_successful_write_says_so(
+        self, runtime_factory, services, audit_path
+    ):
+        # The refund is approved and executed; the *next* propose fails. The
+        # fallback wording must not claim "no changes were made".
+        rt = runtime_factory(_FailAfterFirstPropose())
+        state = rt.run("Refund ORD-9001.", run_id="r-word1")
+        assert _interrupted(state)  # irreversible -> approval gate
+
+        ticket = rt.pending_approvals("r-word1")[0]
+        state = rt.decide(ticket.id, approved=True, approver="jack")
+
+        assert state["handed_off"] is True
+        assert state["outcome"] == "handed_off"
+        assert "already applied" in state["final"]
+        assert "No changes were made" not in state["final"]
+        assert services.get_order("ORD-9001")["status"] == "refunded"
+        assert verify_audit(audit_path).ok
+
+    def test_llm_failure_without_side_effects_keeps_plain_wording(self, runtime_factory):
+        from guardagent.llm import LLMError
+
+        class DeadOnArrival:
+            def propose(self, state):
+                raise LLMError("endpoint down")
+
+        rt = runtime_factory(DeadOnArrival())
+        state = rt.run("Refund ORD-9001.", run_id="r-word2")
+        assert state["handed_off"] is True
+        assert "No changes were made" in state["final"]
+        assert "already applied" not in state["final"]
+
+    def test_approval_denied_wording_accounts_for_prior_writes(self, runtime_factory):
+        # White-box: the denial node must pick the wording variant that is
+        # true when an earlier write already succeeded in this run.
+        rt = runtime_factory(ScriptedLLM([]))
+        base = {
+            "approval_decision": {"approved": False, "approver": "jack"},
+            "pending_call": {"tool": "execute_refund", "args": {}},
+        }
+        plain = rt._node_approval_denied({**base, "side_effects_made": False})
+        assert plain["outcome"] == "rejected"
+        assert "no changes were made" in plain["final"]
+
+        with_effects = rt._node_approval_denied({**base, "side_effects_made": True})
+        assert "audit trail is the authoritative record" in with_effects["final"]
+        assert "no changes were made" not in with_effects["final"]

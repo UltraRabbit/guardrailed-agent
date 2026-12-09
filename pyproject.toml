@@ -13,7 +13,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "langgraph>=1,<2",
-    "langgraph-checkpoint-sqlite>=2,<3",
+    "langgraph-checkpoint-sqlite>=3,<4",
     "fastapi",
     "uvicorn",
     "pydantic>=2",

@@ -104,7 +104,12 @@ class MockBusinessService:
                 f"business database not found: {self.db_path} "
                 "(run `guardagent-datagen --init-db` first)"
             )
-        self._conn = sqlite3.connect(self.db_path)
+        # check_same_thread=False: the Web console (FastAPI) serves requests
+        # from worker threads while the connection was opened at startup.
+        # SQLite's default serialized mode keeps the connection itself safe;
+        # the console is a single-operator local demo (R4), so operations are
+        # not meaningfully concurrent.
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._ensure_initialized()
 
