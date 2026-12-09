@@ -58,3 +58,28 @@ def services(business_db):
 @pytest.fixture
 def engine(config, registry, services) -> PolicyEngine:
     return PolicyEngine(config, registry, services, today=date.today())
+
+
+@pytest.fixture
+def audit_path(tmp_path):
+    """A fresh audit JSONL file per test."""
+    return tmp_path / "audit.jsonl"
+
+
+@pytest.fixture
+def runtime_factory(config, engine, services, audit_path):
+    """Build AgentRuntime instances bound to the per-test services + audit file."""
+    from guardagent.runtime import AgentRuntime
+
+    def _make(llm, **kwargs):
+        return AgentRuntime(
+            config=config,
+            engine=engine,
+            services=services,
+            llm=llm,
+            audit_path=audit_path,
+            today=date.today(),
+            **kwargs,
+        )
+
+    return _make

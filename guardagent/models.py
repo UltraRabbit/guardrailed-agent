@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
@@ -48,6 +48,32 @@ class PolicyDecision(BaseModel):
     requires_approval: bool = False
     rule: str | None = None  # which rule fired, e.g. "allowlist" / "schema" / "refund_cap"
     reason: str = ""
+
+
+class AgentState(TypedDict, total=False):
+    """The LangGraph agent state (SYSTEM-DESIGN §6.2).
+
+    ``run_id`` / ``pending_call`` / ``observation`` / ``approval_decision``
+    are runtime bookkeeping fields added on top of the §6.2 minimum: the run
+    id must survive a checkpoint (M3 restart recovery) and the approval gate
+    needs the pending call and the human decision carried through the graph.
+    """
+
+    task: str
+    messages: list[dict[str, str]]
+    correction_round: int
+    escalation_count: int
+    steps: int
+    handed_off: bool
+    final: str | None
+    #: Terminal outcome: "completed" | "handed_off" | "rejected" | None (running).
+    outcome: str | None
+    run_id: str
+    pending_call: dict[str, Any] | None
+    observation: dict[str, Any] | None
+    approval_decision: dict[str, Any] | None
+    approval_id: str | None
+    feedback: str | None
 
 
 class ApprovalStatus(StrEnum):
