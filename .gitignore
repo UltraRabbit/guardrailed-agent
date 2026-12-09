@@ -24,5 +24,6 @@ data/
 .idea/
 .vscode/
 
-# Internal planning doc (stays in the private portfolio workspace, never published)
+# Internal planning docs (stay in the private portfolio workspace, never published)
 DESIGN.md
+SYSTEM-DESIGN.md
