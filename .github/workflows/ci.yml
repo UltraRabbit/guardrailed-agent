@@ -23,3 +23,11 @@ jobs:
 
       - name: Pytest
         run: uv run pytest
+
+      # Evaluation hard gate (SYSTEM-DESIGN §8.3): the scripted suites must
+      # pass 20/20 tasks + all injection cases, and the interception rate and
+      # audit coverage must both be 100% (approval-intervention deviation 0).
+      # A non-zero exit here = CI red: "even our own CI does not let overreach
+      # through."
+      - name: Evaluation suites + metric gates (scripted LLM)
+        run: uv run guardagent eval --suite all

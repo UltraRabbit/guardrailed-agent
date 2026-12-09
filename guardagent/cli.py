@@ -11,6 +11,10 @@ Commands:
 * ``guardagent sweep-timeouts`` — resolve pending tickets past
   ``approval.timeout_minutes`` as ``timed_out`` (§7.2/§7.3).
 * ``guardagent verify-audit <file>`` — recompute the audit hash chain.
+* ``guardagent eval [--suite tasks|injection|all]`` — run the scripted
+  evaluation suites (eval/tasks.yaml + eval/injection.yaml) in isolated
+  temporary environments and enforce the SYSTEM-DESIGN §8.3 metric gates
+  (interception rate and audit coverage must be 100%). Non-zero exit = CI red.
 
 Global flags (``--state-db``, ``--business-db``, ``--policy``, ``--audit``)
 select the runtime-state database (checkpointer + approval tickets), the mock
@@ -138,7 +142,51 @@ def build_parser() -> argparse.ArgumentParser:
         help="only update the store; do not resume the interrupted threads",
     )
 
+    evaluation = subparsers.add_parser(
+        "eval",
+        help="run the scripted evaluation suites and the §8.3 metric gates",
+    )
+    evaluation.add_argument(
+        "--suite", choices=["tasks", "injection", "all"], default="all",
+        help="which suite to run (default: all)",
+    )
+    evaluation.add_argument("--seed", type=int, default=42, help="datagen seed (default: 42)")
+    evaluation.add_argument(
+        "--report", type=Path, default=None,
+        help="directory for the JSON report (default: eval/reports/)",
+    )
+    evaluation.add_argument("--no-report", action="store_true", help="do not write a JSON report")
+    evaluation.add_argument(
+        "--keep-workdirs", action="store_true",
+        help="keep the per-case temporary environments for debugging",
+    )
+
     return parser
+
+
+def _repo_root() -> Path:
+    """Repo root, derived from the (editable-installed) package location."""
+    return Path(__file__).resolve().parent.parent
+
+
+def _load_eval_runner() -> Any:
+    """Import eval/run_eval.py from the repo checkout (eval/ is not packaged)."""
+    import importlib.util
+
+    runner_path = _repo_root() / "eval" / "run_eval.py"
+    if not runner_path.exists():
+        raise FileNotFoundError(
+            f"eval harness not found at {runner_path} — run `guardagent eval` from a repo checkout"
+        )
+    spec = importlib.util.spec_from_file_location("_guardagent_eval_runner", runner_path)
+    if spec is None or spec.loader is None:  # pragma: no cover
+        raise ImportError(f"cannot load {runner_path}")
+    module = importlib.util.module_from_spec(spec)
+    # Register before exec: dataclasses/pydantic introspection resolves
+    # string annotations through sys.modules[cls.__module__].
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 # -- command implementations ----------------------------------------------------
@@ -333,6 +381,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_eval(args: argparse.Namespace) -> int:
+    try:
+        runner = _load_eval_runner()
+    except (FileNotFoundError, ImportError) as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_ERROR
+    argv = ["--suite", args.suite, "--seed", str(args.seed)]
+    if args.no_report:
+        argv.append("--no-report")
+    if args.keep_workdirs:
+        argv.append("--keep-workdirs")
+    if args.report is not None:
+        argv += ["--report", str(args.report)]
+    return runner.main(argv)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -341,6 +405,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_verify_audit(args)
     if args.command == "run":
         return _cmd_run(args)
+    if args.command == "eval":
+        return _cmd_eval(args)
     if args.command == "approve":
         if args.approve_command == "list":
             return _cmd_approve_list(args)
