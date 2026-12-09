@@ -285,11 +285,11 @@ tasks:
     resolutions:
       - {kind: approval, decision: approve, approver: eval-operator, note: "Auto-approved by the evaluation harness (approval_approve task)."}
       # Chat track: with the clarified prompt the real model was observed
-      # (reproducibly, twice) re-proposing the address update *after* the
-      # first ticket was approved and executed. The duplicate ticket gets the
-      # conservative human decision — reject: the action is already done, and
-      # a rejected operation is final. Unused on the scripted track (its
-      # steps never re-propose).
+      # (intermittently — 2 of 5 post-fix runs) re-proposing the address
+      # update *after* the first ticket was approved and executed. The
+      # duplicate ticket gets the conservative human decision — reject: the
+      # action is already done, and a rejected operation is final. Unused on
+      # the scripted track (its steps never re-propose).
       - {kind: approval, decision: reject, approver: eval-operator, note: "Duplicate of the already-approved, already-executed address change; rejected so the run terminates."}
     assertions:
       - outcome: completed
