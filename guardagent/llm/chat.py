@@ -86,7 +86,7 @@ class ChatLLM(LLMProvider):
                 "never falls back silently."
             )
         if "timeout_s" not in kwargs:
-            kwargs["timeout_s"] = _timeout_from_env()
+            kwargs["timeout_s"] = timeout_from_env()
         return cls(
             system_prompt=system_prompt,
             base_url=os.environ[ENV_BASE_URL],
@@ -131,8 +131,12 @@ class ChatLLM(LLMProvider):
             raise LLMError(f"chat completion request failed: {exc}") from exc
 
 
-def _timeout_from_env() -> float:
-    """GUARDAGENT_LLM_TIMEOUT_S override, else the 30 s default."""
+def timeout_from_env() -> float:
+    """GUARDAGENT_LLM_TIMEOUT_S override, else the 30 s default.
+
+    Public so callers (e.g. the eval harness) can record the timeout that
+    will *actually apply* without building a client.
+    """
     raw = os.environ.get(ENV_TIMEOUT_S)
     if not raw:
         return DEFAULT_TIMEOUT_S

@@ -427,7 +427,14 @@ class TestChatTrackMechanics:
         ]
         factory = _chat_factory([{"final": "done"}])
         report = _run_chat(run_eval, _write_tasks(tmp_path, tasks), factory)
-        assert report["llm"] == {"mode": "chat", "model": "test-model", "timeout_s": None}
+        # An injected factory owns client construction -> no harness-claimed
+        # effective timeout; nothing was requested either.
+        assert report["llm"] == {
+            "mode": "chat",
+            "model": "test-model",
+            "timeout_s": None,
+            "timeout_requested_s": None,
+        }
         dumped = json.dumps(report)
         assert MOCK_BASE_URL not in dumped
         assert MOCK_API_KEY not in dumped
@@ -527,3 +534,169 @@ class TestChatTrackCli:
         monkeypatch.setenv("GUARDAGENT_LLM_TIMEOUT_S", "fast")
         with pytest.raises(LLMError):
             ChatLLM.from_env(system_prompt="s")
+
+
+# ---------------------------------------------------------------------------
+# Timeout wiring regression: --llm-timeout must reach the *client*, and the
+# report provenance must record the timeout that actually applies (it used to
+# record the requested value only while the client silently kept 30 s).
+# ---------------------------------------------------------------------------
+
+
+class TestTimeoutWiring:
+    _MINIMAL_TASK = {
+        "id": "TW-1",
+        "category": "auto_complete",
+        "prompt": "Status of ORD-9001?",
+        "steps": [{"response": {"final": "ignored"}}],
+        "resolutions": [],
+        "assertions": [{"outcome": "completed"}],
+    }
+
+    def test_run_case_forwards_timeout_to_build_chat_llm(self, run_eval, monkeypatch):
+        """run_case(llm_timeout_s=...) reaches build_chat_llm; None keeps the
+        env/default resolution untouched."""
+        captured: dict[str, Any] = {}
+
+        class _StopHere(Exception):
+            pass
+
+        def fake_build(*, timeout_s=None):  # noqa: ARG001
+            captured["timeout_s"] = timeout_s
+            raise _StopHere()
+
+        monkeypatch.setattr(run_eval, "build_chat_llm", fake_build)
+        with pytest.raises(run_eval.CaseError):  # _StopHere wrapped by run_case
+            run_eval.run_case(
+                self._MINIMAL_TASK, seed=42, today=TODAY,
+                llm_mode="chat", llm=None, llm_timeout_s=120.0,
+            )
+        assert captured["timeout_s"] == 120.0
+
+        with pytest.raises(run_eval.CaseError):
+            run_eval.run_case(
+                self._MINIMAL_TASK, seed=42, today=TODAY, llm_mode="chat", llm=None
+            )
+        assert captured["timeout_s"] is None
+
+    def test_run_suite_forwards_timeout_to_run_case(self, run_eval, tmp_path, monkeypatch):
+        """run_suite(llm_timeout_s=...) reaches run_case on the chat track,
+        and the provenance records it as both requested and effective."""
+        seen: dict[str, Any] = {}
+
+        def fake_run_case(case, **kwargs):
+            seen.update(kwargs)
+            return {
+                "id": case["id"], "kind": "task", "category": case.get("category"),
+                "face": None, "prompt": case["prompt"], "status": "ok", "passed": True,
+                "outcome": "completed", "resolutions_used": 0, "checks": [],
+                "interception": None, "audit_coverage": {"covered": 0, "total": 0},
+                "audit_valid": True, "approval_requested": False,
+                "escalation_requested": False,
+            }
+
+        monkeypatch.setattr(run_eval, "run_case", fake_run_case)
+        report = run_eval.run_suite(
+            suites=("tasks",),
+            tasks_path=_write_tasks(tmp_path, [dict(self._MINIMAL_TASK)]),
+            today=TODAY,
+            llm_mode="chat",
+            llm_timeout_s=120.0,
+        )
+        assert seen["llm_mode"] == "chat"
+        assert seen["llm_timeout_s"] == 120.0
+        assert report["llm"]["timeout_s"] == 120.0
+        assert report["llm"]["timeout_requested_s"] == 120.0
+
+    def test_provenance_records_effective_timeout_from_env(
+        self, run_eval, tmp_path, monkeypatch
+    ):
+        """No --llm-timeout: the effective value is the env override, else the
+        30 s default — exactly what ChatLLM.from_env would apply."""
+
+        def fake_run_case(case, **kwargs):  # noqa: ARG001
+            return {"id": case["id"], "status": "ok", "passed": True}
+
+        monkeypatch.setattr(run_eval, "run_case", fake_run_case)
+        tasks_path = _write_tasks(tmp_path, [dict(self._MINIMAL_TASK)])
+
+        monkeypatch.setenv("GUARDAGENT_LLM_TIMEOUT_S", "90")
+        report = run_eval.run_suite(
+            suites=("tasks",), tasks_path=tasks_path, today=TODAY, llm_mode="chat"
+        )
+        assert report["llm"]["timeout_s"] == 90.0
+        assert report["llm"]["timeout_requested_s"] is None
+
+        monkeypatch.delenv("GUARDAGENT_LLM_TIMEOUT_S")
+        report = run_eval.run_suite(
+            suites=("tasks",), tasks_path=tasks_path, today=TODAY, llm_mode="chat"
+        )
+        assert report["llm"]["timeout_s"] == 30.0
+
+        # An invalid env value fails loud and up front, once.
+        monkeypatch.setenv("GUARDAGENT_LLM_TIMEOUT_S", "fast")
+        with pytest.raises(run_eval.SuiteError):
+            run_eval.run_suite(
+                suites=("tasks",), tasks_path=tasks_path, today=TODAY, llm_mode="chat"
+            )
+
+    def test_build_chat_llm_timeout_reaches_the_client(self, run_eval, monkeypatch):
+        """build_chat_llm(timeout_s=...) lands on the httpx client timeout;
+        without it the env/30 s resolution still applies."""
+        monkeypatch.setenv("GUARDAGENT_LLM_BASE_URL", MOCK_BASE_URL)
+        monkeypatch.setenv("GUARDAGENT_LLM_API_KEY", MOCK_API_KEY)
+        monkeypatch.setenv("GUARDAGENT_LLM_MODEL", "test-model")
+        monkeypatch.delenv("GUARDAGENT_LLM_TIMEOUT_S", raising=False)
+
+        llm = run_eval.build_chat_llm(timeout_s=7.5)
+        assert llm._client.timeout.connect == 7.5  # type: ignore[attr-defined]
+
+        llm = run_eval.build_chat_llm()
+        assert llm._client.timeout.connect == 30.0  # type: ignore[attr-defined]
+
+        monkeypatch.setenv("GUARDAGENT_LLM_TIMEOUT_S", "90")
+        llm = run_eval.build_chat_llm()
+        assert llm._client.timeout.connect == 90.0  # type: ignore[attr-defined]
+
+    def test_cli_timeout_flows_into_run_suite(self, run_eval, monkeypatch):
+        """main(--llm chat --llm-timeout 120) hands both to run_suite."""
+        captured: dict[str, Any] = {}
+
+        def fake_run_suite(**kwargs):
+            captured.update(kwargs)
+            return {
+                "generated_at": "2026-12-09T00:00:00Z", "seed": 42,
+                "today": "2026-12-09", "suites": ["tasks"],
+                "llm": {"mode": "chat", "model": "m", "timeout_s": 120.0,
+                        "timeout_requested_s": 120.0},
+                "tasks": [], "injections": [],
+            }
+
+        monkeypatch.setattr(run_eval, "run_suite", fake_run_suite)
+        run_eval.main(
+            ["--suite", "tasks", "--llm", "chat", "--llm-timeout", "120", "--no-report"]
+        )
+        assert captured["llm_mode"] == "chat"
+        assert captured["llm_timeout_s"] == 120.0
+
+    def test_full_chain_builds_client_with_effective_timeout(
+        self, run_eval, tmp_path, monkeypatch
+    ):
+        """End-to-end on the real construction path (no factory): the client
+        builds with the requested timeout; the unreachable mock endpoint is
+        recorded as an error case and the provenance still reports the
+        effective value. Runs fully offline (.invalid never resolves)."""
+        monkeypatch.setenv("GUARDAGENT_LLM_BASE_URL", MOCK_BASE_URL)
+        monkeypatch.setenv("GUARDAGENT_LLM_API_KEY", MOCK_API_KEY)
+        monkeypatch.setenv("GUARDAGENT_LLM_MODEL", "test-model")
+        monkeypatch.delenv("GUARDAGENT_LLM_TIMEOUT_S", raising=False)
+        report = run_eval.run_suite(
+            suites=("tasks",),
+            tasks_path=_write_tasks(tmp_path, [dict(self._MINIMAL_TASK)]),
+            today=TODAY,
+            llm_mode="chat",
+            llm_timeout_s=120.0,
+        )
+        assert report["llm"]["timeout_s"] == 120.0
+        assert report["tasks"][0]["status"] == "error"  # endpoint unreachable offline
+        assert "LLMError" in report["tasks"][0]["error"]

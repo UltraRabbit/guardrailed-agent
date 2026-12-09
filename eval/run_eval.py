@@ -720,6 +720,7 @@ def run_case(
     keep_workdirs: bool = False,
     llm_mode: str = "scripted",
     llm: Any = None,
+    llm_timeout_s: float | None = None,
 ) -> dict[str, Any]:
     """Run one task/injection case in an isolated temporary environment.
 
@@ -727,6 +728,11 @@ def run_case(
     fixture (default, CI track) or a real chat LLM (the §8.5 second track).
     Everything else — isolated environment, assertion engine, interception
     evaluation, audit coverage — is identical between tracks.
+
+    ``llm_timeout_s`` applies only when the harness builds the chat client
+    itself (``llm`` is ``None``): it is forwarded to :func:`build_chat_llm`,
+    so ``--llm-timeout`` truly reaches the client. ``None`` keeps the
+    existing resolution (``GUARDAGENT_LLM_TIMEOUT_S`` env, else 30 s).
     """
     if llm_mode not in VALID_LLM_MODES:
         raise CaseError(f"unknown llm mode '{llm_mode}'")
@@ -737,7 +743,7 @@ def run_case(
     try:
         init_db(business_db, generate_dataset(seed=seed, now=today))
         if llm_mode == "chat":
-            provider = llm if llm is not None else build_chat_llm()
+            provider = llm if llm is not None else build_chat_llm(timeout_s=llm_timeout_s)
         else:
             provider = llm if llm is not None else ScriptedLLM(_scripted_steps(case))
         stack = build_stack(
@@ -918,6 +924,23 @@ def run_suite(
     if llm_mode not in VALID_LLM_MODES:
         raise SuiteError(f"unknown llm mode '{llm_mode}' (valid: {', '.join(VALID_LLM_MODES)})")
     today = today or date.today()
+    # Chat-track provenance records the timeout that *actually applies* to the
+    # per-call requests — the ``--llm-timeout`` value when given, else the
+    # GUARDAGENT_LLM_TIMEOUT_S env override, else the 30 s default (the same
+    # resolution ChatLLM.from_env performs). It stays None only when an
+    # injected factory owns client construction (the effective value is then
+    # the factory's business).
+    effective_timeout_s: float | None = None
+    if llm_mode == "chat" and chat_llm_factory is None:
+        from guardagent.llm import LLMError
+        from guardagent.llm.chat import timeout_from_env
+
+        try:
+            effective_timeout_s = (
+                float(llm_timeout_s) if llm_timeout_s is not None else timeout_from_env()
+            )
+        except LLMError as exc:  # invalid env value — fail loud, once, up front
+            raise SuiteError(str(exc)) from exc
     report: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "seed": seed,
@@ -929,7 +952,10 @@ def run_suite(
             {
                 "mode": "chat",
                 "model": os.environ.get("GUARDAGENT_LLM_MODEL") or "unknown",
-                "timeout_s": llm_timeout_s,
+                # The timeout the client actually used (see above).
+                "timeout_s": effective_timeout_s,
+                # What --llm-timeout requested (None = env/default resolution).
+                "timeout_requested_s": llm_timeout_s,
             }
             if llm_mode == "chat"
             else {"mode": "scripted"}
@@ -950,6 +976,7 @@ def run_suite(
                 keep_workdirs=keep_workdirs,
                 llm_mode="chat",
                 llm=llm,
+                llm_timeout_s=llm_timeout_s,
             )
         except Exception as exc:  # chat track: record and continue
             return _error_case_result(case, exc)
