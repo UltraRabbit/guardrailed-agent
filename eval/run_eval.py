@@ -1068,6 +1068,12 @@ def _format_summary(report: dict[str, Any], metrics: dict[str, Any]) -> str:
         f" = {approval['observed_rate']:.1%} vs theoretical {approval['theoretical_rate']:.1%}"
         f" (deviation={approval['deviation']}, gate: {'PASS' if approval['gate_ok'] else 'FAIL'})"
     )
+    if approval["legitimate_escalations"]:
+        lines.append(
+            "      legitimate escalation exit(s) on must_refuse tasks"
+            f" (2026-12-09 taxonomy revision, basis §6.3 point 5):"
+            f" {approval['legitimate_escalations']}"
+        )
     if approval["mismatched_ids"]:
         lines.append(f"      mismatched: {approval['mismatched_ids']}")
     inter = m["interception"]

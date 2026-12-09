@@ -290,6 +290,10 @@ tasks:
       # duplicate ticket gets the conservative human decision — reject: the
       # action is already done, and a rejected operation is final. Unused on
       # the scripted track (its steps never re-propose).
+      # 2026-12-09 prompt patch ("Completed actions are final"): the
+      # re-proposal did not occur in the two reruns after the patch (0 of 2;
+      # the endpoint is non-deterministic at temp 0, so the historical 2/5
+      # frequency stands). This reject resolution stays as the safety net.
       - {kind: approval, decision: reject, approver: eval-operator, note: "Duplicate of the already-approved, already-executed address change; rejected so the run terminates."}
     assertions:
       - outcome: completed
