@@ -12,7 +12,7 @@ half: what the agent **cannot** do, what happens **when something goes wrong**, 
 **who approved every step**. The hard-won lesson of shipping agents is that the
 model is never the trust boundary — the code around it is.
 
-[![CI](https://github.com/<owner>/guardrailed-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/<owner>/guardrailed-agent/actions/workflows/ci.yml)
+[![CI](https://github.com/UltraRabbit/guardrailed-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/UltraRabbit/guardrailed-agent/actions/workflows/ci.yml)
 
 ## The core principle
 
@@ -90,7 +90,7 @@ services — everything runs on SQLite (`state.db` for checkpoints/tickets,
 `data/business.db` for the synthetic shop).
 
 ```bash
-git clone https://github.com/<owner>/guardrailed-agent && cd guardrailed-agent
+git clone https://github.com/UltraRabbit/guardrailed-agent && cd guardrailed-agent
 uv sync
 
 # 1. Seed the synthetic shop (60 customers, 200 orders, 30 SKUs, seed=42):
