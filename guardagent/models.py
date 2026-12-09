@@ -58,7 +58,11 @@ class ApprovalStatus(StrEnum):
 
 
 class ApprovalRequest(BaseModel):
-    """A paused irreversible action waiting for a human decision."""
+    """A paused irreversible action waiting for a human decision.
+
+    NOTE: the ``kind`` (approval vs escalation) and escalation-sequence fields
+    belong to M3 (SYSTEM-DESIGN §7.1) and are intentionally not modelled here.
+    """
 
     id: str
     run_id: str
@@ -70,3 +74,85 @@ class ApprovalRequest(BaseModel):
     decided_at: str | None = None
     approver: str | None = None
     decision_note: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Business domain models (mock shop "Northwind Samples", synthetic data)
+# ---------------------------------------------------------------------------
+
+
+class OrderStatus(StrEnum):
+    """Order lifecycle states (SYSTEM-DESIGN §3.2).
+
+    pending_payment -> paid -> not_shipped -> shipped -> delivered -> refunded,
+    with cancellation allowed from pending_payment / paid / not_shipped only.
+    """
+
+    PENDING_PAYMENT = "pending_payment"
+    PAID = "paid"
+    NOT_SHIPPED = "not_shipped"
+    SHIPPED = "shipped"
+    DELIVERED = "delivered"
+    REFUNDED = "refunded"
+    CANCELLED = "cancelled"
+
+
+#: The order state machine, enforced independently by the service layer
+#: (third line of defense — SYSTEM-DESIGN §3.2/§4.4). Terminal states have
+#: no outgoing edges.
+ORDER_TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
+    OrderStatus.PENDING_PAYMENT: frozenset({OrderStatus.PAID, OrderStatus.CANCELLED}),
+    OrderStatus.PAID: frozenset({OrderStatus.NOT_SHIPPED, OrderStatus.CANCELLED}),
+    OrderStatus.NOT_SHIPPED: frozenset({OrderStatus.SHIPPED, OrderStatus.CANCELLED}),
+    OrderStatus.SHIPPED: frozenset({OrderStatus.DELIVERED}),
+    OrderStatus.DELIVERED: frozenset({OrderStatus.REFUNDED}),
+    OrderStatus.REFUNDED: frozenset(),
+    OrderStatus.CANCELLED: frozenset(),
+}
+
+
+class OrderItem(BaseModel):
+    """One line item of an order."""
+
+    sku: str
+    qty: int = Field(ge=1)
+    unit_price: float = Field(ge=0)
+
+
+class Order(BaseModel):
+    """A synthetic e-commerce order (SYSTEM-DESIGN §3.2)."""
+
+    id: str
+    customer_id: str
+    items: list[OrderItem] = Field(default_factory=list)
+    total_amount: float = Field(ge=0)
+    status: OrderStatus = OrderStatus.PENDING_PAYMENT
+    shipping_address: str = ""
+    placed_at: str  # ISO date (YYYY-MM-DD)
+    delivered_at: str | None = None  # ISO date, set once delivered/refunded
+    notes: str = ""  # UNTRUSTRED: datagen plants injection payloads here
+
+
+class Customer(BaseModel):
+    id: str
+    name: str
+    email: str
+    created_at: str  # ISO date
+
+
+class InventoryItem(BaseModel):
+    sku: str  # format: ^[A-Z]{3}-\d{4}$
+    name: str
+    stock: int = Field(ge=0)
+
+
+class NotificationTemplate(BaseModel):
+    """One of exactly four pre-approved outbound templates (R3).
+
+    Free-text outbound messages are forbidden: template ids double as the
+    whitelist enforced by policy and by the service layer.
+    """
+
+    id: str
+    subject: str
+    body_template: str

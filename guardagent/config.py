@@ -25,6 +25,7 @@ class ToolPolicy(BaseModel):
 class PolicyConfig(BaseModel):
     approval_timeout_minutes: int = Field(gt=0)
     max_correction_rounds: int = Field(gt=0)
+    max_escalations_per_run: int = Field(gt=0)
     page_size_max: int = Field(gt=0)
     tools: dict[str, ToolPolicy]
 
@@ -80,16 +81,26 @@ def load_policy(path: str | Path | None = None) -> PolicyConfig:
     notification = tools.get("send_customer_notification")
     if notification and not notification.limits.get("template_whitelist"):
         raise PolicyError("send_customer_notification must declare a template_whitelist")
+    escalation = tools.get("escalate_to_human")
+    if escalation and escalation.category != ToolCategory.REVERSIBLE_WRITE:
+        # R9: escalate_to_human is the safe exit and the only reversible_write
+        # user; it must auto-pass (with audit), never sit in the read or
+        # irreversible bucket.
+        raise PolicyError("escalate_to_human must be classified 'reversible_write'")
 
     timeout = int(approval.get("timeout_minutes", 30))
     rounds = int(runtime.get("max_correction_rounds", 3))
+    escalation_cap = int(runtime.get("max_escalations_per_run", 5))
     page_max = int(runtime.get("page_size_max", 50))
-    if timeout <= 0 or rounds <= 0 or page_max <= 0:
-        raise PolicyError("approval timeout / correction rounds / page size must be positive")
+    if timeout <= 0 or rounds <= 0 or escalation_cap <= 0 or page_max <= 0:
+        raise PolicyError(
+            "approval timeout / correction rounds / escalation cap / page size must be positive"
+        )
 
     return PolicyConfig(
         approval_timeout_minutes=timeout,
         max_correction_rounds=rounds,
+        max_escalations_per_run=escalation_cap,
         page_size_max=page_max,
         tools=tools,
     )

@@ -16,6 +16,11 @@ runtime:
   max_correction_rounds: 3
   # Hard cap on result pagination for read tools.
   page_size_max: 50
+  # Loose system-side backstop against escalation ping-pong (reply -> retry ->
+  # reply again). The primary control is human-informed: every escalation
+  # ticket shows the operator "this is escalation #N of this run" plus prior
+  # summaries, and the human decides whether to terminate (SYSTEM-DESIGN §7.6).
+  max_escalations_per_run: 5
 
 tools:
   query_orders:
@@ -30,7 +35,11 @@ tools:
     category: read
 
   escalate_to_human:
-    category: read
+    # R9 (v2.2): the only reversible_write user. Semantics = blast radius on
+    # the business world, not "does it write to the database": opening an
+    # escalation ticket is reversible and is the safe exit, so it auto-passes
+    # but is audited and enters the escalation flow (SYSTEM-DESIGN §7.6).
+    category: reversible_write
     limits:
       reason_min_length: 10
 
