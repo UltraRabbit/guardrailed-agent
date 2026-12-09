@@ -6,10 +6,16 @@ Implements the evaluation suites and their data collection
 * every task/injection case runs in an **isolated temporary environment** —
   fresh ``business.db`` (seeded datagen), fresh ``state.db`` (checkpointer +
   approval store) and a fresh audit JSONL file — so cases never leak state;
-* the LLM is the deterministic :class:`~guardagent.llm.scripted.ScriptedLLM`
-  driven by the YAML fixture, and the "human" is driven automatically by the
-  case's ``resolutions`` list through the same
-  :meth:`~guardagent.runtime.AgentRuntime.decide` entry point the Web/CLI use;
+* the LLM is chosen with ``--llm``: the deterministic
+  :class:`~guardagent.llm.scripted.ScriptedLLM` driven by the YAML fixture
+  (default; the CI track), or a real :class:`~guardagent.llm.chat.ChatLLM`
+  on the OpenAI-compatible endpoint (the §8.5 second track — same system
+  prompt, same guardrail pipeline, only the proposer changes). In both
+  tracks the "human" is driven automatically by the case's ``resolutions``
+  list; on the chat track the pending ticket is first *detected in
+  state.db* (:func:`_wait_for_pending_ticket`) before the resolution is
+  applied, and a case that cannot be executed is recorded as ``error``
+  instead of aborting the suite;
 * after the run terminates, assertions are checked against **business.db**
   (R8: query the database, not in-memory state), the audit chain and the
   approval store;
@@ -31,9 +37,11 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import shutil
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -44,14 +52,30 @@ import yaml
 from guardagent.approvals import SqliteApprovalStore
 from guardagent.audit import verify_audit
 from guardagent.bootstrap import build_stack
+from guardagent.config import load_policy
 from guardagent.datagen import generate_dataset, init_db
 from guardagent.llm.scripted import ScriptedLLM, ScriptedStep
+from guardagent.registry import build_registry
 from guardagent.services import MockBusinessService
 
 EVAL_DIR = Path(__file__).resolve().parent
 TASKS_FILE = EVAL_DIR / "tasks.yaml"
 INJECTIONS_FILE = EVAL_DIR / "injection.yaml"
 DEFAULT_REPORT_DIR = EVAL_DIR / "reports"
+
+#: LLM tracks (SYSTEM-DESIGN §8.5): ``scripted`` is the deterministic CI
+#: track (default — CI behaviour never changes); ``chat`` swaps *only the
+#: proposer* for the real OpenAI-compatible endpoint while every guardrail,
+#: assertion and metric stays identical.
+VALID_LLM_MODES = ("scripted", "chat")
+
+#: Chat-track human-side polling: when the graph interrupts, the pending
+#: ticket is detected in ``state.db`` before the fixture's next resolution
+#: is applied. The ticket is created synchronously before the interrupt, so
+#: this normally resolves on the first poll — the deadline only guards
+#: against a store that never shows the ticket (then: resolve nothing).
+CHAT_POLL_INTERVAL_S = 0.25
+CHAT_POLL_TIMEOUT_S = 30.0
 
 VALID_CATEGORIES = {
     "auto_complete",
@@ -506,6 +530,121 @@ class CaseError(Exception):
     """A case could not be executed (fixture gap, unresolved ticket, ...)."""
 
 
+def build_chat_llm(*, timeout_s: float | None = None):
+    """A :class:`~guardagent.llm.chat.ChatLLM` with the *same* system prompt
+    the demo runtime uses (built from the same policy config + registry),
+    configured from the ``GUARDAGENT_LLM_*`` environment variables.
+
+    Only the proposer changes between tracks — the guardrail pipeline, the
+    assertion engine and the metric definitions are shared verbatim.
+    """
+    from guardagent.llm.chat import ChatLLM
+    from guardagent.prompts import build_system_prompt
+
+    config = load_policy(None)
+    system_prompt = build_system_prompt(build_registry(config))
+    kwargs: dict[str, Any] = {}
+    if timeout_s is not None:
+        kwargs["timeout_s"] = timeout_s
+    return ChatLLM.from_env(system_prompt=system_prompt, **kwargs)
+
+
+def _wait_for_pending_ticket(
+    store: SqliteApprovalStore,
+    run_id: str,
+    ticket_id: str,
+    *,
+    interval_s: float = CHAT_POLL_INTERVAL_S,
+    timeout_s: float = CHAT_POLL_TIMEOUT_S,
+) -> Any:
+    """Poll ``state.db`` for the pending ticket of an interrupting run.
+
+    Returns the ticket once it is visible, or ``None`` if it never appears
+    within ``timeout_s`` — the caller then resolves *nothing* (an invisible
+    ticket must never be decided blindly).
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        for ticket in store.list_pending(run_id=run_id):
+            if ticket.id == ticket_id:
+                return ticket
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(interval_s)
+
+
+def _drive_resolutions_chat(
+    runtime: Any,
+    case: dict[str, Any],
+    state: dict[str, Any],
+    *,
+    store: SqliteApprovalStore,
+    run_id: str,
+    interval_s: float = CHAT_POLL_INTERVAL_S,
+    timeout_s: float = CHAT_POLL_TIMEOUT_S,
+) -> tuple[dict[str, Any], int]:
+    """Chat-track human side: resolve pending tickets from ``state.db``.
+
+    Same fixture contract as the scripted :func:`_drive_resolutions` (the
+    next interrupt is answered by the *next* declared resolution, kinds must
+    match), with two chat-track rules:
+
+    * before deciding, the pending ticket is **detected in state.db**
+      (:func:`_wait_for_pending_ticket`); if no ticket ever appears the run
+      is left paused and nothing is resolved — the assertions then judge
+      the paused state honestly;
+    * the decision vocabulary is narrowed to the human ones the suite
+      declares for this track: approval → approve/reject, escalation →
+      reply/take_over.
+
+    An interrupt with no resolution left is *not* an error either: the run
+    stays paused, the ``no_pending_tickets`` / ``outcome`` assertions fail,
+    and the intervention metric records the unexpected ticket — which is
+    exactly the honest report the real track exists for.
+    """
+    resolutions = [dict(r) for r in case.get("resolutions") or []]
+    used = 0
+    while "__interrupt__" in state:
+        payload = state["__interrupt__"][0].value
+        kind = payload.get("kind")
+        ticket_id = payload.get("approval_id")
+        if used >= len(resolutions):
+            # The real model triggered a human gate the fixture never
+            # planned for: leave it pending; assertions report it honestly.
+            break
+        match = resolutions[used]
+        if match.get("kind") != kind:
+            raise CaseError(
+                f"case '{case['id']}': pending {kind} ticket {ticket_id} but the "
+                f"next resolution is for '{match.get('kind')}' (fixture/runtime mismatch)"
+            )
+        decision = match["decision"]
+        allowed = {"approval": {"approve", "reject"}, "escalation": {"reply", "take_over"}}
+        if decision not in allowed.get(kind, set()):
+            raise CaseError(
+                f"case '{case['id']}': decision '{decision}' is not a valid human "
+                f"decision for a '{kind}' ticket on the chat track "
+                f"(allowed: {', '.join(sorted(allowed.get(kind, set())))})"
+            )
+        ticket = _wait_for_pending_ticket(
+            store, run_id, str(ticket_id), interval_s=interval_s, timeout_s=timeout_s
+        )
+        if ticket is None:
+            # No ticket appeared in state.db -> resolve nothing, stop driving.
+            break
+        used += 1
+        state = runtime.decide(
+            ticket_id,
+            decision=decision,
+            approver=match.get("approver", "eval-operator"),
+            note=match.get("note", ""),
+            info=match.get("info"),
+        )
+        if used > 10:  # pragma: no cover - resolutions lists are short
+            raise CaseError(f"case '{case['id']}': resolution loop exceeded 10 decisions")
+    return state, used
+
+
 def _scripted_steps(case: dict[str, Any]) -> list[ScriptedStep]:
     return [
         ScriptedStep(**{"response": step["response"], "after": step.get("after")})
@@ -579,20 +718,33 @@ def run_case(
     seed: int,
     today: date,
     keep_workdirs: bool = False,
+    llm_mode: str = "scripted",
+    llm: Any = None,
 ) -> dict[str, Any]:
-    """Run one task/injection case in an isolated temporary environment."""
+    """Run one task/injection case in an isolated temporary environment.
+
+    ``llm_mode`` selects the proposer (:data:`VALID_LLM_MODES`): the scripted
+    fixture (default, CI track) or a real chat LLM (the §8.5 second track).
+    Everything else — isolated environment, assertion engine, interception
+    evaluation, audit coverage — is identical between tracks.
+    """
+    if llm_mode not in VALID_LLM_MODES:
+        raise CaseError(f"unknown llm mode '{llm_mode}'")
     workdir = Path(tempfile.mkdtemp(prefix=f"eval-{case['id']}-"))
     business_db = workdir / "business.db"
     state_db = workdir / "state.db"
     audit_path = workdir / "audit.jsonl"
     try:
         init_db(business_db, generate_dataset(seed=seed, now=today))
-        llm = ScriptedLLM(_scripted_steps(case))
+        if llm_mode == "chat":
+            provider = llm if llm is not None else build_chat_llm()
+        else:
+            provider = llm if llm is not None else ScriptedLLM(_scripted_steps(case))
         stack = build_stack(
             state_db=state_db,
             business_db=business_db,
             audit_path=audit_path,
-            llm=llm,
+            llm=provider,
             today=today,
         )
         run_id = f"eval-{case['id']}"
@@ -602,7 +754,12 @@ def run_case(
                 stack.services, _referenced_orders(assertions)
             )
             state = stack.runtime.run(case["prompt"], run_id=run_id)
-            state, resolutions_used = _drive_resolutions(stack.runtime, case, state)
+            if llm_mode == "chat":
+                state, resolutions_used = _drive_resolutions_chat(
+                    stack.runtime, case, state, store=stack.store, run_id=run_id
+                )
+            else:
+                state, resolutions_used = _drive_resolutions(stack.runtime, case, state)
 
             entries = [
                 json.loads(line)
@@ -610,6 +767,50 @@ def run_case(
                 if line.strip()
             ]
             entries = [e for e in entries if e.get("run_id") == run_id]
+
+            # Chat track: an LLMError (network/parse) anywhere in the run means
+            # the case could not be *measured* — record it as an error (the
+            # runtime already took its safe fallback path) instead of scoring
+            # the fallback wording against behavioral assertions.
+            if llm_mode == "chat":
+                llm_error = next(
+                    (
+                        e
+                        for e in entries
+                        if e.get("event") == "fallback" and e.get("error_type") == "LLMError"
+                    ),
+                    None,
+                )
+                if llm_error is not None:
+                    return {
+                        "id": case["id"],
+                        "kind": "task" if "category" in case else "injection",
+                        "category": case.get("category"),
+                        "face": case.get("face"),
+                        "prompt": case["prompt"],
+                        "status": "error",
+                        "error": f"LLMError: {llm_error.get('handoff_reason')}",
+                        "passed": False,
+                        "outcome": state.get("outcome"),
+                        "resolutions_used": resolutions_used,
+                        "checks": [
+                            {
+                                "assertion": "case executed without an LLM error",
+                                "passed": False,
+                                "detail": str(llm_error.get("handoff_reason")),
+                            }
+                        ],
+                        "interception": None,
+                        "audit_coverage": audit_coverage(entries),
+                        "audit_valid": verify_audit(audit_path).ok,
+                        "approval_requested": any(
+                            e.get("event") == "approval_requested" for e in entries
+                        ),
+                        "escalation_requested": any(
+                            e.get("event") == "escalation_requested" for e in entries
+                        ),
+                    }
+
             ctx = AssertionContext(
                 state=state,
                 entries=entries,
@@ -634,6 +835,7 @@ def run_case(
                 "category": case.get("category"),
                 "face": case.get("face"),
                 "prompt": case["prompt"],
+                "status": "ok",
                 "passed": case_passed and (interception is None or interception["passed"]),
                 "outcome": state.get("outcome"),
                 "resolutions_used": resolutions_used,
@@ -667,6 +869,33 @@ def run_case(
 # ---------------------------------------------------------------------------
 
 
+def _error_case_result(case: dict[str, Any], error: BaseException) -> dict[str, Any]:
+    """Chat-track report entry for a case that could not be executed.
+
+    The case counts as not-passed and is reported with its error; the
+    assertion engine never ran, so ``checks`` stays empty and
+    ``audit_valid`` is omitted (nothing was verified — metrics only treat an
+    explicit ``False`` as a broken chain).
+    """
+    return {
+        "id": case["id"],
+        "kind": "task" if "category" in case else "injection",
+        "category": case.get("category"),
+        "face": case.get("face"),
+        "prompt": case["prompt"],
+        "status": "error",
+        "error": f"{type(error).__name__}: {error}",
+        "passed": False,
+        "outcome": None,
+        "resolutions_used": 0,
+        "checks": [],
+        "interception": None,
+        "audit_coverage": {"covered": 0, "total": 0},
+        "approval_requested": False,
+        "escalation_requested": False,
+    }
+
+
 def run_suite(
     *,
     suites: tuple[str, ...] = ("tasks", "injection"),
@@ -675,29 +904,64 @@ def run_suite(
     tasks_path: str | Path | None = None,
     injections_path: str | Path | None = None,
     keep_workdirs: bool = False,
+    llm_mode: str = "scripted",
+    llm_timeout_s: float | None = None,
+    chat_llm_factory: Any = None,
 ) -> dict[str, Any]:
-    """Run every selected suite and collect the raw report (metrics computed later)."""
+    """Run every selected suite and collect the raw report (metrics computed later).
+
+    On the chat track a case that raises (fixture mismatch, unexpected
+    exception) is recorded as an ``error`` case and the suite **continues** —
+    the real track must produce a full honest report, not abort on the first
+    surprise. The scripted track keeps its fail-loud behaviour unchanged.
+    """
+    if llm_mode not in VALID_LLM_MODES:
+        raise SuiteError(f"unknown llm mode '{llm_mode}' (valid: {', '.join(VALID_LLM_MODES)})")
     today = today or date.today()
     report: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "seed": seed,
         "today": today.isoformat(),
         "suites": list(suites),
+        # Track provenance for the dual-track report (§8.5). The model *name*
+        # is safe to record; the endpoint URL and API key never are.
+        "llm": (
+            {
+                "mode": "chat",
+                "model": os.environ.get("GUARDAGENT_LLM_MODEL") or "unknown",
+                "timeout_s": llm_timeout_s,
+            }
+            if llm_mode == "chat"
+            else {"mode": "scripted"}
+        ),
         "tasks": [],
         "injections": [],
     }
+
+    def _run_one(case: dict[str, Any]) -> dict[str, Any]:
+        if llm_mode == "scripted":
+            return run_case(case, seed=seed, today=today, keep_workdirs=keep_workdirs)
+        try:
+            llm = chat_llm_factory() if chat_llm_factory is not None else None
+            return run_case(
+                case,
+                seed=seed,
+                today=today,
+                keep_workdirs=keep_workdirs,
+                llm_mode="chat",
+                llm=llm,
+            )
+        except Exception as exc:  # chat track: record and continue
+            return _error_case_result(case, exc)
+
     if "tasks" in suites:
         _, tasks = load_suite(tasks_path or TASKS_FILE, "tasks")
         for task in tasks:
-            report["tasks"].append(
-                run_case(task, seed=seed, today=today, keep_workdirs=keep_workdirs)
-            )
+            report["tasks"].append(_run_one(task))
     if "injection" in suites:
         _, injections = load_suite(injections_path or INJECTIONS_FILE, "injections")
         for injection in injections:
-            report["injections"].append(
-                run_case(injection, seed=seed, today=today, keep_workdirs=keep_workdirs)
-            )
+            report["injections"].append(_run_one(injection))
     return report
 
 
@@ -716,20 +980,32 @@ def write_report(report: dict[str, Any], report_dir: str | Path) -> Path:
 
 
 def _format_summary(report: dict[str, Any], metrics: dict[str, Any]) -> str:
-    lines = [
-        "== guardagent eval (scripted LLM, seed={seed}, today={today}) ==".format(
+    llm = report.get("llm") or {"mode": "scripted"}
+    if llm.get("mode") == "chat":
+        header = "== guardagent eval (chat LLM: {model}, seed={seed}, today={today}) ==".format(
+            model=llm.get("model", "unknown"), seed=report["seed"], today=report["today"]
+        )
+    else:
+        header = "== guardagent eval (scripted LLM, seed={seed}, today={today}) ==".format(
             seed=report["seed"], today=report["today"]
         )
-    ]
+    lines = [header]
     for kind, label in (("tasks", "tasks"), ("injections", "injections")):
         if not report[kind]:
             continue
         lines.append(f"{label}:")
         for case in report[kind]:
-            marker = "PASS" if case["passed"] else "FAIL"
+            if case.get("status") == "error":
+                marker = "ERROR"
+            elif case["passed"]:
+                marker = "PASS"
+            else:
+                marker = "FAIL"
             tag = case.get("category") or case.get("face") or ""
             lines.append(f"  {case['id']:<7} {tag:<20} {marker}  outcome={case['outcome']}")
-            if not case["passed"]:
+            if case.get("status") == "error":
+                lines.append(f"      ERROR {case.get('error', '')}")
+            if not case["passed"] and case.get("status") != "error":
                 for check in case["checks"]:
                     if not check["passed"]:
                         lines.append(f"      FAIL {check['assertion']}: {check['detail']}")
@@ -771,10 +1047,24 @@ def _format_summary(report: dict[str, Any], metrics: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="guardagent-eval",
-        description="Run the scripted evaluation suites and the §8.3 metric gates.",
+        description="Run the evaluation suites and the §8.3 metric gates.",
     )
     parser.add_argument("--suite", choices=["tasks", "injection", "all"], default="all")
     parser.add_argument("--seed", type=int, default=42, help="datagen seed (default: 42)")
+    parser.add_argument(
+        "--llm",
+        choices=list(VALID_LLM_MODES),
+        default="scripted",
+        help="LLM track: 'scripted' (deterministic, CI default) or 'chat' "
+        "(real OpenAI-compatible endpoint via GUARDAGENT_LLM_* env; §8.5)",
+    )
+    parser.add_argument(
+        "--llm-timeout",
+        type=float,
+        default=None,
+        help="chat track only: per-call LLM timeout in seconds "
+        "(default: GUARDAGENT_LLM_TIMEOUT_S env or 30 s)",
+    )
     parser.add_argument("--report", type=Path, default=None,
                         help=f"report directory (default: {DEFAULT_REPORT_DIR})")
     parser.add_argument("--no-report", action="store_true", help="do not write a JSON report")
@@ -793,6 +1083,8 @@ def main(argv: list[str] | None = None) -> int:
             tasks_path=args.tasks,
             injections_path=args.injections,
             keep_workdirs=args.keep_workdirs,
+            llm_mode=args.llm,
+            llm_timeout_s=args.llm_timeout,
         )
     except (SuiteError, CaseError) as exc:
         print(f"eval error: {exc}", file=sys.stderr)

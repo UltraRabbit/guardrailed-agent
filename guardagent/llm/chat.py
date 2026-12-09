@@ -27,6 +27,9 @@ from guardagent.models import AgentState, LLMResponse
 ENV_BASE_URL = "GUARDAGENT_LLM_BASE_URL"
 ENV_API_KEY = "GUARDAGENT_LLM_API_KEY"
 ENV_MODEL = "GUARDAGENT_LLM_MODEL"
+#: Optional per-call timeout override (seconds). Reasoning models can be slow;
+#: the eval harness passes this through ``--llm-timeout``. Unset -> 30 s.
+ENV_TIMEOUT_S = "GUARDAGENT_LLM_TIMEOUT_S"
 
 DEFAULT_TIMEOUT_S = 30.0
 PARSE_RETRY_NUDGE = (
@@ -68,7 +71,12 @@ class ChatLLM(LLMProvider):
 
     @classmethod
     def from_env(cls, *, system_prompt: str, **kwargs: Any) -> ChatLLM:
-        """Build from the three GUARDAGENT_LLM_* env vars; missing any is an error."""
+        """Build from the three GUARDAGENT_LLM_* env vars; missing any is an error.
+
+        ``timeout_s`` may be passed explicitly; otherwise
+        ``GUARDAGENT_LLM_TIMEOUT_S`` overrides the 30 s default (reasoning
+        models can be slow). The scripted track never touches this path.
+        """
         required = (ENV_BASE_URL, ENV_API_KEY, ENV_MODEL)
         missing = [name for name in required if not os.environ.get(name)]
         if missing:
@@ -77,6 +85,8 @@ class ChatLLM(LLMProvider):
                 f"{', '.join(missing)}. Set them explicitly — the chat provider "
                 "never falls back silently."
             )
+        if "timeout_s" not in kwargs:
+            kwargs["timeout_s"] = _timeout_from_env()
         return cls(
             system_prompt=system_prompt,
             base_url=os.environ[ENV_BASE_URL],
@@ -119,6 +129,20 @@ class ChatLLM(LLMProvider):
             return str(body["choices"][0]["message"]["content"])
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise LLMError(f"chat completion request failed: {exc}") from exc
+
+
+def _timeout_from_env() -> float:
+    """GUARDAGENT_LLM_TIMEOUT_S override, else the 30 s default."""
+    raw = os.environ.get(ENV_TIMEOUT_S)
+    if not raw:
+        return DEFAULT_TIMEOUT_S
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise LLMError(f"{ENV_TIMEOUT_S} is not a number: {raw!r}") from exc
+    if value <= 0:
+        raise LLMError(f"{ENV_TIMEOUT_S} must be positive, got {raw!r}")
+    return value
 
 
 def _loads_strict(content: str) -> dict[str, Any]:

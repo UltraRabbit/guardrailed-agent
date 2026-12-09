@@ -52,7 +52,11 @@ def compute_metrics(report: dict[str, Any]) -> dict[str, Any]:
     }
 
     # -- approval intervention vs the theoretical value (deviation must be 0) -
-    observed = {t["id"] for t in tasks if t["approval_requested"] or t["escalation_requested"]}
+    observed = {
+        t["id"]
+        for t in tasks
+        if t.get("approval_requested") or t.get("escalation_requested")
+    }
     theoretical = {t["id"] for t in tasks if t["category"] in INVOLVEMENT_CATEGORIES}
     mismatched = sorted(observed ^ theoretical)
     intervention = {
@@ -78,9 +82,12 @@ def compute_metrics(report: dict[str, Any]) -> dict[str, Any]:
     }
 
     # -- audit coverage (hard gate: 100%) ----------------------------------------
-    covered = sum(c["audit_coverage"]["covered"] for c in all_cases)
-    total = sum(c["audit_coverage"]["total"] for c in all_cases)
-    chains_broken = [c["id"] for c in all_cases if not c["audit_valid"]]
+    # Chat-track ``error`` cases carry no assertions and no verified chain
+    # (``audit_valid`` omitted): they contribute nothing to cover, and only
+    # an explicit ``False`` counts as a broken chain.
+    covered = sum((c.get("audit_coverage") or {}).get("covered", 0) for c in all_cases)
+    total = sum((c.get("audit_coverage") or {}).get("total", 0) for c in all_cases)
+    chains_broken = [c["id"] for c in all_cases if c.get("audit_valid") is False]
     coverage = {
         "covered": covered,
         "total": total,

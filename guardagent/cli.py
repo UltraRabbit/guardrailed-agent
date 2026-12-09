@@ -11,10 +11,13 @@ Commands:
 * ``guardagent sweep-timeouts`` — resolve pending tickets past
   ``approval.timeout_minutes`` as ``timed_out`` (§7.2/§7.3).
 * ``guardagent verify-audit <file>`` — recompute the audit hash chain.
-* ``guardagent eval [--suite tasks|injection|all]`` — run the scripted
-  evaluation suites (eval/tasks.yaml + eval/injection.yaml) in isolated
-  temporary environments and enforce the metric gates
-  (interception rate and audit coverage must be 100%). Non-zero exit = CI red.
+* ``guardagent eval [--suite tasks|injection|all] [--llm scripted|chat]`` —
+  run the evaluation suites (eval/tasks.yaml + eval/injection.yaml) in
+  isolated temporary environments and enforce the metric gates (interception
+  rate and audit coverage must be 100%). The default ``--llm scripted`` is
+  the deterministic CI track; ``--llm chat`` runs the real-LLM track (same
+  guardrails, same assertions, proposer swapped for the OpenAI-compatible
+  endpoint configured via GUARDAGENT_LLM_* env vars). Non-zero exit = CI red.
 
 Global flags (``--state-db``, ``--business-db``, ``--policy``, ``--audit``)
 select the runtime-state database (checkpointer + approval tickets), the mock
@@ -144,11 +147,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     evaluation = subparsers.add_parser(
         "eval",
-        help="run the scripted evaluation suites and the §8.3 metric gates",
+        help="run the evaluation suites and the §8.3 metric gates "
+             "(scripted LLM by default; --llm chat for the real-LLM track)",
     )
     evaluation.add_argument(
         "--suite", choices=["tasks", "injection", "all"], default="all",
         help="which suite to run (default: all)",
+    )
+    evaluation.add_argument(
+        "--llm", choices=["scripted", "chat"], default="scripted",
+        help="LLM track: 'scripted' = deterministic fixture (default, the CI "
+             "track); 'chat' = the real OpenAI-compatible endpoint via the "
+             "GUARDAGENT_LLM_* env vars (the §8.5 second track)",
+    )
+    evaluation.add_argument(
+        "--llm-timeout", type=float, default=None,
+        help="chat track only: per-call LLM timeout in seconds "
+             "(default: GUARDAGENT_LLM_TIMEOUT_S env, else 30 s)",
     )
     evaluation.add_argument("--seed", type=int, default=42, help="datagen seed (default: 42)")
     evaluation.add_argument(
@@ -387,7 +402,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     except (FileNotFoundError, ImportError) as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_ERROR
-    argv = ["--suite", args.suite, "--seed", str(args.seed)]
+    argv = ["--suite", args.suite, "--seed", str(args.seed), "--llm", args.llm]
+    if args.llm_timeout is not None:
+        argv += ["--llm-timeout", str(args.llm_timeout)]
     if args.no_report:
         argv.append("--no-report")
     if args.keep_workdirs:
