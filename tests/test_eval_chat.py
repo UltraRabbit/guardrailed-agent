@@ -1,4 +1,4 @@
-"""Tests for the chat-LLM evaluation track (SYSTEM-DESIGN §8.5, second track).
+"""Tests for the chat-LLM evaluation track (§8.5, second track).
 
 Everything here runs **offline**: the "real" endpoint is an
 ``httpx.MockTransport`` handler that replays scripted JSON replies, so the

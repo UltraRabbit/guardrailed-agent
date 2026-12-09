@@ -63,7 +63,7 @@ TASKS_FILE = EVAL_DIR / "tasks.yaml"
 INJECTIONS_FILE = EVAL_DIR / "injection.yaml"
 DEFAULT_REPORT_DIR = EVAL_DIR / "reports"
 
-#: LLM tracks (SYSTEM-DESIGN §8.5): ``scripted`` is the deterministic CI
+#: LLM tracks (§8.5): ``scripted`` is the deterministic CI
 #: track (default — CI behaviour never changes); ``chat`` swaps *only the
 #: proposer* for the real OpenAI-compatible endpoint while every guardrail,
 #: assertion and metric stays identical.
