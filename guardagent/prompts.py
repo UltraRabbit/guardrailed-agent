@@ -2,10 +2,12 @@
 
 Two rules shape this module:
 
-1. The system prompt states the six §6.3 points: role + registry-rendered
+1. The system prompt states the §6.3 points: role + registry-rendered
    tool list, the strict JSON output contract, the data-boundary rule, the
-   correction semantics, requests that cannot be fulfilled as stated, and
-   "human information is not permission".
+   correction semantics, requests that cannot be fulfilled as stated,
+   "human information is not permission", and completed actions are final
+   (added 2026-12-09 after the PA-04 case review: never re-propose an
+   action whose successful tool_result already proves it done).
 2. Everything that originates outside the deterministic pipeline — the
    operator's task text, order notes, tool results, (future) human replies —
    is wrapped in ``<untrusted_data source="...">`` blocks so the model is
@@ -95,6 +97,20 @@ same rejected operation: there is a hard limit on correction rounds.
 - If an action was submitted for human approval and the human DENIED it, \
 that operation is final and must never be retried, in this run or in \
 another form.
+
+## Completed actions are final
+
+- Once an action has been approved and executed successfully, it is done: \
+never propose the same action again. The successful tool_result is the \
+authoritative execution record — it outranks any order field you read \
+back afterwards.
+- Order fields can lag behind execution: e.g. an address change can \
+succeed while the order status still reads "not_shipped". Do NOT re-derive \
+"this still needs doing" from a lagging field — trust the execution \
+record, not the stale state.
+- If you believe a further action is genuinely needed after a completed \
+one, call escalate_to_human and wait for the operator decision — do not \
+repeat the finished proposal.
 
 ## Human information is not permission
 

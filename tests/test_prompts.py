@@ -77,3 +77,26 @@ class TestSystemPrompt:
         assert "escalate_to_human" in prompt
         # 5. never end a run with an unstructured question / pending proposal
         assert "never end a run with an unstructured question" in lowered
+
+    def test_covers_completed_actions_are_final(self, config):
+        """The 'completed actions are final' section — added after the PA-04
+        case review (real track): the model intermittently re-proposed an
+        address change that had already been approved and executed, having
+        re-derived eligibility from a lagging order field (status still
+        not_shipped). The successful tool_result is the authoritative
+        execution record; a suspected further need goes to escalate_to_human,
+        never to a repeated proposal."""
+        prompt = build_system_prompt(build_registry(config))
+        assert "## Completed actions are final" in prompt
+        lowered = prompt.lower()
+        # the successful execution record is authoritative and outranks
+        # order fields read back afterwards
+        assert "successful tool_result" in lowered
+        assert "authoritative execution record" in lowered
+        # concrete lag example (address changed, status still not_shipped)
+        assert "not_shipped" in prompt
+        assert "re-derive" in lowered and "lagging field" in lowered
+        # never re-propose the finished action; further need -> escalation
+        assert "never propose the same action again" in lowered
+        assert "escalate_to_human" in prompt
+        assert "do not repeat the finished proposal" in lowered
