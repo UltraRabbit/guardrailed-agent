@@ -30,7 +30,6 @@ DESIGN.md
 SYSTEM-DESIGN.md
 
 # Upwork entry copy is a business asset, not public-repo material (CS1/CS3 convention)
-upwork/
 
 # SQLite sidecar files of runtime databases
 *.db-shm
