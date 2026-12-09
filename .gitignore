@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Local state (databases, runtime audit logs, generated data)
+*.db
+*.sqlite
+*.sqlite3
+data/
+*.audit.jsonl
+
+# Kept: the committed sample audit log lives under audit/sample/
+# Environment / secrets
+.env
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Internal planning doc (stays in the private portfolio workspace, never published)
+DESIGN.md
