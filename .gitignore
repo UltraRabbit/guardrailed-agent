@@ -27,3 +27,6 @@ data/
 # Internal planning docs (stay in the private portfolio workspace, never published)
 DESIGN.md
 SYSTEM-DESIGN.md
+
+# Local uv cache (used when the sandbox blocks ~/.cache/uv)
+.uv-cache/
