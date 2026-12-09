@@ -1,4 +1,4 @@
-"""Chat LLM: OpenAI-compatible endpoint via plain httpx (SYSTEM-DESIGN §6.4).
+"""Chat LLM: OpenAI-compatible endpoint via plain httpx.
 
 Design constraints (all deliberate):
 

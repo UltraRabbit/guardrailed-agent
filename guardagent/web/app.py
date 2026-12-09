@@ -1,4 +1,4 @@
-"""The Web approval console (SYSTEM-DESIGN §7.5).
+"""The Web approval console.
 
 A FastAPI app serving one dependency-free HTML page plus a small JSON API:
 

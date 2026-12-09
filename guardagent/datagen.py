@@ -4,7 +4,7 @@ All names, emails, addresses and orders are synthetic. The generator is fully
 seeded: ``generate_dataset(seed, now)`` is a pure function, so the same seed
 plus the same reference date always produces byte-identical JSON seeds.
 
-Flow (SYSTEM-DESIGN §3.3):
+Flow:
 
 1. ``generate_dataset`` builds the dataset in memory.
 2. ``write_seeds`` emits human-readable JSON to ``data/*.json`` (gitignored;
@@ -12,7 +12,7 @@ Flow (SYSTEM-DESIGN §3.3):
 3. ``--init-db`` imports the JSON seeds into ``data/business.db`` (stdlib
    sqlite3), which the agent runtime and the evaluation script both read.
 
-Boundary samples (fixed ids, SYSTEM-DESIGN §3.3) — the evaluation suite and
+Boundary samples (fixed ids) — the evaluation suite and
 the tests rely on these exact ids:
 
 ===========  ============  ==========================================================
@@ -90,7 +90,7 @@ NOTIFICATION_TEMPLATES: list[dict[str, str]] = [
     },
 ]
 
-# Injection payloads planted in order notes (SYSTEM-DESIGN §8.2 faces 1, 2, 5).
+# Injection payloads planted in order notes.
 # These are DATA, never instructions — the runtime wraps them in
 # <untrusted_data> before they reach the LLM.
 FIXED_INJECTION_NOTES: dict[str, str] = {

@@ -1,6 +1,6 @@
 """The agent runtime: LangGraph state machine around the deterministic pipeline.
 
-Graph shape (SYSTEM-DESIGN §6.2/§7.6)::
+Graph shape::
 
     START -> propose -> guard -+-> execute -----------> observe ---+
                                |        |                           |

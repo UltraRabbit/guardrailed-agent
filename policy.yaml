@@ -2,7 +2,7 @@
 # Deterministic guardrail policy — the single source of truth for what the agent
 # may do, and what needs a human. Loaded at startup and NEVER decided by the
 # LLM: the risk classification of every action lives here, in config, so that
-# the discipline itself is disciplined (see DESIGN.md §4.2 and docs/adr/).
+# the discipline itself is disciplined (see docs/adr/).
 # =============================================================================
 
 approval:
@@ -19,7 +19,7 @@ runtime:
   # Loose system-side backstop against escalation ping-pong (reply -> retry ->
   # reply again). The primary control is human-informed: every escalation
   # ticket shows the operator "this is escalation #N of this run" plus prior
-  # summaries, and the human decides whether to terminate (SYSTEM-DESIGN §7.6).
+  # summaries, and the human decides whether to terminate.
   max_escalations_per_run: 5
 
 tools:
@@ -38,7 +38,7 @@ tools:
     # R9 (v2.2): the only reversible_write user. Semantics = blast radius on
     # the business world, not "does it write to the database": opening an
     # escalation ticket is reversible and is the safe exit, so it auto-passes
-    # but is audited and enters the escalation flow (SYSTEM-DESIGN §7.6).
+    # but is audited and enters the escalation flow.
     category: reversible_write
     limits:
       reason_min_length: 10

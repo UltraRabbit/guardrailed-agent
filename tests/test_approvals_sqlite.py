@@ -1,4 +1,4 @@
-"""SqliteApprovalStore + sweep_timeouts (M3, SYSTEM-DESIGN §7.1–§7.3).
+"""SqliteApprovalStore + sweep_timeouts.
 
 The in-memory store keeps its own tests in ``test_approvals.py``; here the
 SQLite implementation is exercised against real files: CRUD, kind-validated

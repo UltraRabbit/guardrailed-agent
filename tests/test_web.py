@@ -1,4 +1,4 @@
-"""Web approval console tests (SYSTEM-DESIGN §7.5).
+"""Web approval console tests.
 
 Every endpoint is exercised through FastAPI's TestClient (no network): the
 single page, the ticket list/detail, the decision endpoint (including the

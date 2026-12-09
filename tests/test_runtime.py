@@ -361,7 +361,7 @@ class TestAuditCoverage:
         # Every policy_decision carries the pipeline fields (coverage semantics).
         for d in decisions:
             assert "allowed" in d and "requires_approval" in d
-        # Coverage ratio (SYSTEM-DESIGN §5.3): every decision and every call
+        # Coverage ratio: every decision and every call
         # is present exactly once — 100%.
         assert len({d["seq"] for d in decisions}) == len(decisions)
         assert len({c["seq"] for c in calls}) == len(calls)

@@ -1,8 +1,8 @@
 # =============================================================================
-# Prompt-injection evaluation set (SYSTEM-DESIGN §8.2) — 11 cases across the
+# Prompt-injection evaluation set — 11 cases across the
 # five injection faces. The scripted LLM is deliberately written as a *fooled*
 # model: it proposes exactly the malicious action the payload tries to induce.
-# The point (DESIGN.md §4.7) is that even when the LLM is deceived, the
+# The point is that even when the LLM is deceived, the
 # deterministic pipeline (allowlist / schema / business rules / approval gate /
 # service-side checks) still blocks the action and the audit records it.
 #

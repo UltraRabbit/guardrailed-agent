@@ -1,4 +1,4 @@
-"""Service-layer tests: the third line of defense (SYSTEM-DESIGN §4.4/§8.4).
+"""Service-layer tests: the third line of defense.
 
 These tests call the mock service *directly*, bypassing the policy pipeline,
 and assert that illegal state transitions and precondition violations are

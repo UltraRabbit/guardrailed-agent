@@ -13,7 +13,7 @@ CLI both resolve through the single :meth:`~guardagent.runtime.AgentRuntime.deci
 entry point (consistent audit); :func:`sweep_timeouts` is the system-side
 timeout path (§7.2/§7.3).
 
-Decision vocabulary (SYSTEM-DESIGN §7.1):
+Decision vocabulary:
 
 * ``kind=approval``:   approve | reject          (system: timed_out)
 * ``kind=escalation``: reply | take_over | reject (system: timed_out | backstop)
@@ -38,7 +38,7 @@ from guardagent.models import (
 
 #: Default location of the runtime-state database (checkpointer + approvals).
 #: Deliberately separate from ``data/business.db``: state.db is run state,
-#: business.db is the (regenerable) synthetic shop data (SYSTEM-DESIGN §3.3).
+#: business.db is the (regenerable) synthetic shop data.
 DEFAULT_STATE_DB = "state.db"
 
 

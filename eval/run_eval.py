@@ -1,6 +1,6 @@
 """Evaluation harness: scripted end-to-end runs + assertions + JSON report.
 
-Implements SYSTEM-DESIGN §8.1/§8.2 execution and the §8.3 data collection
+Implements the evaluation suites and their data collection
 (the metric computation itself lives in ``metrics.py``):
 
 * every task/injection case runs in an **isolated temporary environment** —

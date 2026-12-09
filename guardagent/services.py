@@ -1,6 +1,6 @@
 """Mock business services over the synthetic SQLite database.
 
-This is the *third* line of defense (SYSTEM-DESIGN §3.2/§4.4): every write
+This is the *third* line of defense: every write
 method re-validates its preconditions independently, without trusting the
 caller — including our own guardrail pipeline. A bug in the policy engine can
 therefore never produce an illegal state transition (e.g. a refund on a

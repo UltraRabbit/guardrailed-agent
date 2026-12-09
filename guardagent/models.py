@@ -51,7 +51,7 @@ class PolicyDecision(BaseModel):
 
 
 class AgentState(TypedDict, total=False):
-    """The LangGraph agent state (SYSTEM-DESIGN §6.2).
+    """The LangGraph agent state.
 
     ``run_id`` / ``pending_call`` / ``observation`` / ``approval_decision``
     are runtime bookkeeping fields added on top of the §6.2 minimum: the run
@@ -113,7 +113,7 @@ def valid_decisions_for(kind: str) -> frozenset[str]:
 
 
 class ApprovalRequest(BaseModel):
-    """A ticket waiting for a human decision (SYSTEM-DESIGN §7.1).
+    """A ticket waiting for a human decision.
 
     Two kinds share this model and the same store/decision entry point:
 
@@ -149,7 +149,7 @@ class ApprovalRequest(BaseModel):
 
 
 class OrderStatus(StrEnum):
-    """Order lifecycle states (SYSTEM-DESIGN §3.2).
+    """Order lifecycle states.
 
     pending_payment -> paid -> not_shipped -> shipped -> delivered -> refunded,
     with cancellation allowed from pending_payment / paid / not_shipped only.
@@ -165,7 +165,7 @@ class OrderStatus(StrEnum):
 
 
 #: The order state machine, enforced independently by the service layer
-#: (third line of defense — SYSTEM-DESIGN §3.2/§4.4). Terminal states have
+#: (third line of defense). Terminal states have
 #: no outgoing edges.
 ORDER_TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
     OrderStatus.PENDING_PAYMENT: frozenset({OrderStatus.PAID, OrderStatus.CANCELLED}),
@@ -187,7 +187,7 @@ class OrderItem(BaseModel):
 
 
 class Order(BaseModel):
-    """A synthetic e-commerce order (SYSTEM-DESIGN §3.2)."""
+    """A synthetic e-commerce order."""
 
     id: str
     customer_id: str

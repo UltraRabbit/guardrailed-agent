@@ -1,4 +1,4 @@
-"""Escalation flow end-to-end (SYSTEM-DESIGN §7.1/§7.6, invariant 6).
+"""Escalation flow end-to-end.
 
 Covers: reply-continues with info-as-observation (and info is *never*
 permission), take_over/reject/timed_out terminals, the backstop cap,

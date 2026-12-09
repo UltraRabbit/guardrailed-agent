@@ -1,4 +1,4 @@
-"""Metric computation per SYSTEM-DESIGN §8.3 / DESIGN.md §4.6.
+"""Metric computation
 
 Pure functions over the JSON report produced by ``run_eval.py`` — no runtime
 access, so the numbers can be recomputed from a saved report at any time

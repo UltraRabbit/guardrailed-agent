@@ -5,7 +5,7 @@ name, an English description, a risk category and a JSON Schema for its
 arguments. The LLM-facing tool list is rendered from this registry, so there
 is no drift between "what the docs say exists" and "what exists".
 
-Division of labour with the policy engine (SYSTEM-DESIGN §4.1–§4.3):
+Division of labour with the policy engine:
 
 * JSON Schema here covers *structural* validity: types, required keys,
   enums, and the "no free-text recipient/body" shape of the notification

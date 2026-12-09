@@ -1,4 +1,4 @@
-"""Registry tests: allowlist completeness, schema validation (SYSTEM-DESIGN §4.1)."""
+"""Registry tests: allowlist completeness, schema validation."""
 
 from __future__ import annotations
 

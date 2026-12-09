@@ -11,7 +11,7 @@ consumes the *first not-yet-used* step whose matchers pass:
 Steps are evaluated in order, so a script reads top-to-bottom like the
 conversation it produces. When no step matches, :class:`FixtureMissingError`
 is raised: a fixture gap must fail the test loudly, never silently invent a
-proposal (SYSTEM-DESIGN §6.4).
+proposal.
 """
 
 from __future__ import annotations

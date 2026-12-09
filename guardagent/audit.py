@@ -1,4 +1,4 @@
-"""Append-only, hash-chained audit log (SYSTEM-DESIGN §5).
+"""Append-only, hash-chained audit log.
 
 Every guardrail decision, tool call and human resolution lands in a JSONL
 file as one entry per line. Entries form a hash chain::
@@ -24,12 +24,12 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-#: The ``prev_hash`` of the very first entry (SYSTEM-DESIGN §5.2).
+#: The ``prev_hash`` of the very first entry.
 GENESIS_HASH = "0" * 64
 
 
 class AuditEvent(StrEnum):
-    """The full event vocabulary (SYSTEM-DESIGN §5.1).
+    """The full event vocabulary.
 
     M2 emits everything except the ``escalation_*`` pair (the full escalation
     ticket flow arrives in M3); the enum is defined now so the audit format

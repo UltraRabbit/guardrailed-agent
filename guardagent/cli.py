@@ -1,4 +1,4 @@
-"""Command-line entry point (argparse, SYSTEM-DESIGN §9.1).
+"""Command-line entry point (argparse).
 
 Commands:
 
@@ -13,7 +13,7 @@ Commands:
 * ``guardagent verify-audit <file>`` — recompute the audit hash chain.
 * ``guardagent eval [--suite tasks|injection|all]`` — run the scripted
   evaluation suites (eval/tasks.yaml + eval/injection.yaml) in isolated
-  temporary environments and enforce the SYSTEM-DESIGN §8.3 metric gates
+  temporary environments and enforce the metric gates
   (interception rate and audit coverage must be 100%). Non-zero exit = CI red.
 
 Global flags (``--state-db``, ``--business-db``, ``--policy``, ``--audit``)

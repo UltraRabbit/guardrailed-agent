@@ -1,4 +1,4 @@
-"""Tests for the M4 evaluation framework itself (SYSTEM-DESIGN §8.4, e2e layer).
+"""Tests for the M4 evaluation framework itself.
 
 Covers the framework's own machinery — suite loading/validation, the
 assertion engine, interception evaluation, audit-coverage computation, the

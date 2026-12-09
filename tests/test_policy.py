@@ -1,5 +1,5 @@
 """Policy engine tests: every §4.3 parameter rule gets at least one positive
-and one negative case, plus the fixed pipeline order (SYSTEM-DESIGN §4.2/§8.4).
+and one negative case, plus the fixed pipeline order.
 
 All rejections must carry a named rule and a non-empty reason; allowed
 decisions carry neither. The engine never executes anything, so a rejected

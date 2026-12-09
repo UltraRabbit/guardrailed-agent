@@ -1,4 +1,4 @@
-"""The deterministic policy engine — the guardrail pipeline (SYSTEM-DESIGN §4).
+"""The deterministic policy engine — the guardrail pipeline.
 
 Every proposal from the LLM passes through :meth:`PolicyEngine.evaluate`, in
 a fixed order:
@@ -83,7 +83,7 @@ class PolicyEngine:
                 allowed=False, rule="schema", reason=_schema_reason(exc)
             )
 
-        # 3. Parameter-level business rules (named, per SYSTEM-DESIGN §4.3).
+        # 3. Parameter-level business rules (named).
         violation = self._check_parameter_rules(spec.name, call.args)
         if violation is not None:
             rule, reason = violation

@@ -1,4 +1,4 @@
-"""datagen tests: reproducibility, boundary samples, DB import (SYSTEM-DESIGN §3.3)."""
+"""datagen tests: reproducibility, boundary samples, DB import."""
 
 from __future__ import annotations
 

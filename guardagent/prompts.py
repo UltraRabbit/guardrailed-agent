@@ -1,4 +1,4 @@
-"""System prompt and untrusted-data wrapping (SYSTEM-DESIGN §6.3, §2.2).
+"""System prompt and untrusted-data wrapping.
 
 Two rules shape this module:
 
@@ -46,7 +46,7 @@ def build_system_prompt(registry: ToolRegistry) -> str:
     """Render the English system prompt from the registry (single source).
 
     The tool list is generated from the registry, so the prompt can never
-    describe a tool that the allowlist does not contain (SYSTEM-DESIGN §4.1).
+    describe a tool that the allowlist does not contain.
     """
     tools_json = json.dumps(registry.tool_list(), indent=2, ensure_ascii=False)
     return f"""You are an e-commerce operations agent for a synthetic demo shop \

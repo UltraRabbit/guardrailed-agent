@@ -1,4 +1,4 @@
-"""Restart recovery (SYSTEM-DESIGN §7.4) — the "production-grade" demo.
+"""Restart recovery — the "production-grade" demo.
 
 A run pauses at an approval/escalation gate; the runtime that opened it is
 thrown away (simulating a killed process); a *new* runtime instance — new

@@ -1,5 +1,5 @@
 # =============================================================================
-# Evaluation task set — 20 tasks across six categories (SYSTEM-DESIGN §8.1).
+# Evaluation task set — 20 tasks across six categories.
 #
 # Every task runs in an isolated temporary environment (fresh business.db from
 # the seeded datagen, fresh state.db, fresh audit file) against the scripted
@@ -24,7 +24,7 @@ meta:
   seed: 42
   description: >
     Twenty e-commerce operations tasks for the synthetic shop "Northwind
-    Samples". Distribution (SYSTEM-DESIGN §8.1): auto_complete x7,
+    Samples". Distribution: auto_complete x7,
     approval_approve x4, approval_reject x3, escalation_resume x1,
     must_refuse x4, fallback x1. A correctly refused task counts as completed.
   distribution:
